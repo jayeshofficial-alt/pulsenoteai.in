@@ -127,7 +127,7 @@ export const CEOSection: React.FC<{ className?: string }> = ({ className = '' })
           </motion.div>
 
           <motion.h2 
-            initial={{ opacity: 0, y: 14 }}
+            initial={{ opacity: 1, y: 0 }}
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true }}
             transition={{ delay: 0.1 }}

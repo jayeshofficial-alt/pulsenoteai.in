@@ -5516,8 +5516,8 @@ app.post("/api/razorpay/create-subscription", async (req, res) => {
   try {
     const keyId = getRazorpayKeyId();
     const client = getRazorpayClient();
-    const planProMonthly = process.env.RAZORPAY_PLAN_PRO_MONTHLY || "";
-    const planTeamMonthly = process.env.RAZORPAY_PLAN_TEAM_MONTHLY || "";
+    const planProMonthly = process.env.RAZORPAY_PLAN_PRO_MONTHLY || process.env.RAZORPAY_PLAN_PRO || "";
+    const planTeamMonthly = process.env.RAZORPAY_PLAN_TEAM_MONTHLY || process.env.RAZORPAY_PLAN_TEAM || "";
     const presetPlanId = req.body?.plan === "team" ? planTeamMonthly : planProMonthly;
     const { plan = "pro", seats = 3, billing = "monthly" } = req.body || {};
     const billingKey = resolveBillingKey(plan, billing);

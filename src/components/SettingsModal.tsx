@@ -30,6 +30,15 @@ export function SettingsModal({
     if (isOpen) setSaved(false);
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const isPro = usageState?.isPro || false;
@@ -38,7 +47,12 @@ export function SettingsModal({
   const monthlyRemaining = Math.max(0, allowance - usedThisMonth);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings and Help"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-200"
+    >
       <div className="bg-[#1e1f20] border border-[#3c4043] rounded-3xl w-full max-w-md p-6 shadow-2xl text-[#e3e3e3] space-y-5 max-h-[90vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#3c4043]/50 pb-3">

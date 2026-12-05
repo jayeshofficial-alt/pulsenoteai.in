@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { X, Shield, FileText, Star, Calendar, ExternalLink } from 'lucide-react';
 import { TESTIMONIALS, hasRealTestimonials } from '../data/testimonials';
 
@@ -10,10 +10,23 @@ interface LegalTrustModalProps {
 }
 
 export function LegalTrustModal({ type, onClose }: LegalTrustModalProps) {
+  useEffect(() => {
+    if (!type) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [type, onClose]);
+
   if (!type) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+    >
       <div className="bg-[#1e1f20] border border-[#3c4043] rounded-2xl max-w-2xl w-full p-6 space-y-5 shadow-2xl my-8 max-h-[85vh] overflow-y-auto scrollbar-thin">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#2d2e30] pb-4">

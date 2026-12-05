@@ -678,9 +678,9 @@ export function App() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const rawUserPrompt = overridePrompt !== undefined ? overridePrompt : input;
+    const rawUserPrompt = typeof overridePrompt === 'string' ? overridePrompt : input;
     const currentAttachment = overrideAttachment !== undefined ? overrideAttachment : stagedAttachment;
-    const trimmedInput = typeof rawUserPrompt === 'string' ? rawUserPrompt.trim() : '';
+    const trimmedInput = rawUserPrompt.trim();
 
     if (!trimmedInput && !currentAttachment) {
       addToast('error', 'Please paste a transcript or enter a prompt before sending.');
@@ -1088,7 +1088,7 @@ export function App() {
   // Public Marketing Site (standalone full-screen view)
   if (activeView === 'marketing') {
     return (
-      <div className="min-h-screen w-full overflow-x-hidden bg-[#131314] text-[#e3e3e3] font-sans antialiased">
+      <div className="min-h-screen w-full overflow-x-clip bg-[#131314] text-[#e3e3e3] font-sans antialiased">
         <MarketingSite
           onLaunchApp={() => navigateToView(isGeminiEnabled ? 'chat' : 'documents')}
           onOpenPricing={() => setIsPricingModalOpen(true)}

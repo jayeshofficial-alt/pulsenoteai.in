@@ -245,7 +245,7 @@ export default function PromptBar({
             ) : (
               <button
                 type="button"
-                onClick={onSend}
+                onClick={() => onSend()}
                 disabled={!input.trim() && !attachedFile}
                 className="bg-white text-black disabled:opacity-40 disabled:hover:bg-white p-2.5 rounded-full hover:bg-gray-200 transition-all cursor-pointer shadow-md flex items-center justify-center"
                 title="Generate structured document"

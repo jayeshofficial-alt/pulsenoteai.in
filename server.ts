@@ -2960,8 +2960,8 @@ app.post('/api/razorpay/create-subscription', async (req, res) => {
     // Per-tier Razorpay Plan IDs (each Razorpay Plan has a FIXED amount, so
     // each tier needs its own plan). Pin real IDs in env;
     // otherwise the server auto-creates them and logs the IDs to pin.
-    const planProMonthly = process.env.RAZORPAY_PLAN_PRO_MONTHLY || '';
-    const planTeamMonthly = process.env.RAZORPAY_PLAN_TEAM_MONTHLY || '';
+    const planProMonthly = process.env.RAZORPAY_PLAN_PRO_MONTHLY || process.env.RAZORPAY_PLAN_PRO || '';
+    const planTeamMonthly = process.env.RAZORPAY_PLAN_TEAM_MONTHLY || process.env.RAZORPAY_PLAN_TEAM || '';
     const presetPlanId = req.body?.plan === 'team' ? planTeamMonthly : planProMonthly;
 
     const { plan = 'pro', seats = 3, billing = 'monthly' } = req.body || {};
