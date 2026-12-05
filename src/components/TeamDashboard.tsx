@@ -53,7 +53,7 @@ export function TeamDashboard({
   const [isCreatingTeam, setIsCreatingTeam] = useState(false);
   const [isStartingTrial, setIsStartingTrial] = useState(false);
   const [newTeamName, setNewTeamName] = useState('Medical Group Alpha');
-  const [newTeamSeats, setNewTeamSeats] = useState(5);
+  const [newTeamSeats, setNewTeamSeats] = useState(3);
 
   useEffect(() => {
     if (!teamId) return;

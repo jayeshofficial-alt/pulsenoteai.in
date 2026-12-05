@@ -108,7 +108,10 @@ export async function getServerOpenRouterKey(): Promise<string> {
   if (_serverKeyCache) return _serverKeyCache;
   if (!_adminEmail || !isAdminEmail(_adminEmail)) return '';
   try {
-    const res = await fetch(`/api/openrouter/key?email=${encodeURIComponent(_adminEmail)}`);
+    const { getAuthHeaders } = await import('../lib/firebase');
+    const headers = await getAuthHeaders();
+    if (!headers.Authorization) return '';
+    const res = await fetch('/api/openrouter/key', { headers });
     if (!res.ok) return '';
     const data = await res.json();
     const key = data?.apiKey || '';

@@ -23,6 +23,7 @@ import {
 import Sidebar, { AppActiveView } from './components/Sidebar';
 import PromptBar, { GeminiToolMode } from './components/PromptBar';
 import { SettingsModal } from './components/SettingsModal';
+import { ApiKeyModal } from './components/ApiKeyModal';
 import { ChatMessageBubble, ChatMessage } from './components/ChatMessageBubble';
 import { PricingModal } from './components/PricingModal';
 import { OnboardingLegalModal } from './components/OnboardingLegalModal';
@@ -52,8 +53,10 @@ import {
   isPulseNoteAdmin,
   isGeminiEnabledForUser,
   recordReferralInFirestore,
+  getAuthHeaders,
 } from './lib/firebase';
 import { understandImageWithOpenRouter } from './services/openrouter';
+import { generateWithFallback, getProviderChain } from './services/aiProvider';
 
 const TODAY_DATE_STR = () => new Date().toISOString().slice(0, 10);
 
@@ -79,9 +82,10 @@ export function App() {
   const [isAdminPanelOpen, setIsAdminPanelOpen] = useState(false);
   const [isClientBillingOpen, setIsClientBillingOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
   const [isTemplateBuilderOpen, setIsTemplateBuilderOpen] = useState(false);
   const [isReferralModalOpen, setIsReferralModalOpen] = useState(false);
-  const [legalModalType, setLegalModalType] = useState<'privacy' | 'terms' | 'testimonials' | 'demo' | null>(null);
+  const [legalModalType, setLegalModalType] = useState<'privacy' | 'terms' | 'refund' | 'testimonials' | 'demo' | null>(null);
   const [toolMode, setToolMode] = useState<GeminiToolMode>('chat');
   const abortControllerRef = useRef<AbortController | null>(null);
   const [authModalTab] = useState<'login' | 'register'>('login');
@@ -129,7 +133,9 @@ export function App() {
   });
 
   // Layout & Chat State
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     try {
@@ -230,14 +236,57 @@ export function App() {
     }
   };
 
+  const navigateToView = (view: AppActiveView) => {
+    if (view === 'blog') {
+      navigateToBlog(null);
+      return;
+    }
+    if (view === 'marketing') {
+      navigateHome();
+      return;
+    }
+    const nextView = view === 'chat' && !isGeminiEnabled ? 'documents' : view;
+    setActiveView(nextView);
+    if (typeof window !== 'undefined') {
+      const routeMap: Partial<Record<AppActiveView, string>> = {
+        chat: '/app',
+        documents: '/documents',
+        gallery: '/templates',
+        team: '/team',
+        partners: '/partners',
+        admin: '/admin',
+        revenue: '/revenue',
+      };
+      const targetPath = routeMap[nextView];
+      if (targetPath && window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+      }
+      if (window.innerWidth < 768) {
+        setCollapsed(true);
+      }
+    }
+  };
+
   // Sync / Verify User Profile Authoritatively with Backend
   const syncAuthoritativeProfile = async (email: string, name?: string, avatarUrl?: string) => {
     try {
+      const headers = await getAuthHeaders();
+      if (!headers.Authorization) return;
       const res = await fetch('/api/auth/resolve-profile', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ email, name, avatarUrl }),
       });
+      if (res.status === 401) {
+        try {
+          localStorage.removeItem('pulsenote_auth_token');
+          localStorage.removeItem('pulsenote_user_profile');
+        } catch {
+          // ignore
+        }
+        setCurrentUser(null);
+        return;
+      }
       const data = await res.json();
       if (data.success && data.user) {
         setCurrentUser(data.user);
@@ -312,20 +361,46 @@ export function App() {
     });
 
     const handlePopState = () => {
-      const parsed = parseBlogRouteFromPath(window.location.pathname);
+      const nextPath = window.location.pathname;
+      const parsed = parseBlogRouteFromPath(nextPath);
       if (parsed.isBlog) {
         setBlogSlug(parsed.slug);
         setActiveView('blog');
-      } else if (window.location.pathname === '/') {
+      } else if (nextPath === '/' || nextPath === '/pricing' || nextPath === '/privacy' || nextPath === '/terms' || nextPath === '/refund' || nextPath === '/testimonials') {
         setBlogSlug(null);
         setActiveView('marketing');
+      } else if (nextPath === '/app' || nextPath === '/chat') {
+        setActiveView('chat');
+      } else if (nextPath === '/admin') {
+        setActiveView('admin');
+      } else if (nextPath === '/team') {
+        setActiveView('team');
+      } else if (nextPath === '/partners') {
+        setActiveView('partners');
+      } else if (nextPath === '/documents' || nextPath === '/my-documents') {
+        setActiveView('documents');
+      } else if (nextPath.startsWith('/templates')) {
+        setActiveView('gallery');
+      } else if (nextPath === '/revenue') {
+        setActiveView('revenue');
+      } else {
+        setActiveView('not_found');
       }
     };
     window.addEventListener('popstate', handlePopState);
 
+    const handleHashChange = () => {
+      const hash = window.location.hash.toLowerCase();
+      if (hash === '#privacy') setLegalModalType('privacy');
+      else if (hash === '#terms') setLegalModalType('terms');
+      else if (hash === '#refund') setLegalModalType('refund');
+    };
+    window.addEventListener('hashchange', handleHashChange);
+
     return () => {
       unsubscribe();
       window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('hashchange', handleHashChange);
     };
   }, []);
 
@@ -383,8 +458,11 @@ export function App() {
     if (uid) query.set('userId', uid);
     if (email) query.set('email', email);
 
-    fetch(`/api/referrals/me?${query.toString()}`)
-      .then((r) => r.json())
+    getAuthHeaders()
+      .then((headers) => {
+        if (!headers.Authorization) return null;
+        return fetch(`/api/referrals/me?${query.toString()}`, { headers }).then((r) => r.json());
+      })
       .then((data) => {
         if (data?.success && data.referralCode) {
           setReferralCode(data.referralCode);
@@ -407,12 +485,15 @@ export function App() {
     }
 
     if (storedRef && (uid || email)) {
-      fetch('/api/referrals/redeem', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ referralCode: storedRef, userId: uid, email }),
-      })
-        .then((r) => r.json())
+      getAuthHeaders()
+        .then((headers) => {
+          if (!headers.Authorization) return null;
+          return fetch('/api/referrals/redeem', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ referralCode: storedRef, userId: uid, email }),
+          }).then((r) => r.json());
+        })
         .then((data) => {
           if (data?.success) {
             try {
@@ -452,9 +533,18 @@ export function App() {
     }
 
     const blogMatch = parseBlogRouteFromPath(path);
+    const hash = window.location.hash.toLowerCase();
+    if (hash === '#privacy') setLegalModalType('privacy');
+    else if (hash === '#terms') setLegalModalType('terms');
+    else if (hash === '#refund') setLegalModalType('refund');
+
     if (blogMatch.isBlog) {
       setBlogSlug(blogMatch.slug);
       setActiveView('blog');
+    } else if (path === '/' || path === '') {
+      setActiveView('marketing');
+    } else if (path === '/app' || path === '/chat') {
+      setActiveView('chat');
     } else if (path === '/admin') {
       setActiveView('admin');
     } else if (path === '/team') {
@@ -465,16 +555,39 @@ export function App() {
       setActiveView('documents');
     } else if (path.startsWith('/templates')) {
       setActiveView('gallery');
+    } else if (path === '/revenue') {
+      setActiveView('revenue');
     } else if (path === '/pricing') {
-      setIsPricingModalOpen(true);
+      setActiveView('marketing');
+      setTimeout(() => {
+        document.getElementById('pricing')?.scrollIntoView({ behavior: 'smooth' });
+      }, 150);
     } else if (path === '/privacy') {
+      setActiveView('marketing');
       setLegalModalType('privacy');
     } else if (path === '/terms') {
+      setActiveView('marketing');
       setLegalModalType('terms');
+    } else if (path === '/refund') {
+      setActiveView('marketing');
+      setLegalModalType('refund');
     } else if (path === '/testimonials') {
+      setActiveView('marketing');
       setLegalModalType('testimonials');
+    } else {
+      setActiveView('not_found');
     }
   }, []);
+
+  // Keep <link rel="canonical"> in sync with active route
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const link = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+    if (link) {
+      const cleanPath = window.location.pathname === '/' ? '/' : window.location.pathname;
+      link.href = `https://pulsenoteai.in${cleanPath}`;
+    }
+  }, [activeView, blogSlug]);
 
   // Strict Admin & Per-User Gemini Feature Gating (Task 2.5)
   const isSuperAdmin = isPulseNoteAdmin(currentUser?.email, (currentUser as { emailVerified?: boolean } | null)?.emailVerified);
@@ -697,9 +810,23 @@ export function App() {
               setIsPricingModalOpen(true);
               throw new Error(noteData.message || 'Free monthly note limit reached.');
             }
-            throw new Error(
-              noteData.message || 'Formatting failed to parse into deterministic schema. Please click Retry.'
-            );
+            const hasClientKey = getProviderChain().some((p) => Boolean(p.apiKey && p.apiKey.trim()));
+            if ((res.status === 503 || noteData.error === 'AI_PROVIDER_UNCONFIGURED') && hasClientKey) {
+              const clientRes = await generateWithFallback({
+                systemInstruction: `You are a deterministic structured documentation formatter. Use ONLY facts in the input. Never invent facts. Return strict JSON for template "${detectedTemplate}". If a field is missing, set its value to "Not specified in transcript".`,
+                prompt: userPrompt,
+                responseFormat: 'json',
+                tier: 'fast',
+                signal: controller.signal,
+              });
+              const cleaned = clientRes.text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+              noteData.data = JSON.parse(cleaned);
+              noteData.templateType = detectedTemplate;
+            } else {
+              throw new Error(
+                noteData.message || 'Formatting failed to parse into deterministic schema. Please click Retry.'
+              );
+            }
           }
 
           const sectionsObj: Record<string, string> = noteData.data || {};
@@ -720,22 +847,27 @@ export function App() {
               .join('\n\n');
           }
 
-          // Auto-save generated document to server store
-          fetch('/api/documents', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              userId: (currentUser as { uid?: string } | null)?.uid || currentUser?.id || 'user_guest',
-              userEmail: currentUser?.email || 'guest@pulsenoteai.in',
-              title: `${detectedTemplate.toUpperCase()} - ${userPrompt.slice(0, 30)}...`,
-              templateType: detectedTemplate,
-              rawInput: userPrompt,
-              sections: sectionsObj,
-              unverifiedTokens: noteData.verification?.unverifiedTokens || [],
-              clinicalNotice: noteData.clinicalNotice,
-              dataRetentionNotice: noteData.dataRetentionNotice,
-            }),
-          }).catch((e) => console.warn('Auto-save document failed:', e));
+          // Auto-save generated document to server store when authenticated
+          getAuthHeaders()
+            .then((docHeaders) => {
+              if (!docHeaders.Authorization) return;
+              return fetch('/api/documents', {
+                method: 'POST',
+                headers: docHeaders,
+                body: JSON.stringify({
+                  userId: (currentUser as { uid?: string } | null)?.uid || currentUser?.id || 'user_guest',
+                  userEmail: currentUser?.email || 'guest@pulsenoteai.in',
+                  title: `${detectedTemplate.toUpperCase()} - ${userPrompt.slice(0, 30)}...`,
+                  templateType: detectedTemplate,
+                  rawInput: userPrompt,
+                  sections: sectionsObj,
+                  unverifiedTokens: noteData.verification?.unverifiedTokens || [],
+                  clinicalNotice: noteData.clinicalNotice,
+                  dataRetentionNotice: noteData.dataRetentionNotice,
+                }),
+              });
+            })
+            .catch((e) => console.warn('Auto-save document failed:', e));
 
           setMessages((prev) =>
             prev.map((m) =>
@@ -898,6 +1030,46 @@ export function App() {
     setTimeout(() => setCopiedReferral(false), 2500);
   };
 
+  // 404 Not Found Route
+  if (activeView === 'not_found') {
+    return (
+      <div className="min-h-screen w-screen bg-[#131314] text-[#e3e3e3] font-sans antialiased flex flex-col items-center justify-center p-6 text-center">
+        <div className="max-w-md space-y-5 bg-[#1e1f20] border border-[#3c4043]/60 rounded-3xl p-8 shadow-2xl">
+          <div className="text-xs font-mono uppercase tracking-widest text-[#4e8cff]">404 — Page Not Found</div>
+          <h1 className="text-2xl sm:text-3xl font-bold text-white">We couldn&apos;t find that page</h1>
+          <p className="text-xs sm:text-sm text-[#9aa0a6]">
+            The URL you requested doesn&apos;t match a PulseNote AI page. Return to the home page, browse clinical documentation guides, or launch the workspace.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
+            <button
+              type="button"
+              onClick={navigateHome}
+              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#4e8cff] to-[#ff5757] text-white text-xs font-bold cursor-pointer"
+            >
+              Back to Home
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateToBlog(null)}
+              className="px-5 py-2.5 rounded-xl bg-[#131314] border border-[#3c4043] text-white text-xs font-semibold cursor-pointer"
+            >
+              Read Blog
+            </button>
+            <button
+              type="button"
+              onClick={handleLaunchWorkspace}
+              className="px-5 py-2.5 rounded-xl bg-[#131314] border border-[#3c4043] text-white text-xs font-semibold cursor-pointer"
+            >
+              Open Workspace
+            </button>
+          </div>
+        </div>
+        <LegalTrustModal type={legalModalType} onClose={() => setLegalModalType(null)} />
+        <ToastContainer toasts={toasts} onDismiss={removeToast} />
+      </div>
+    );
+  }
+
   // Public Blog Route (standalone full-screen view)
   if (activeView === 'blog') {
     return (
@@ -916,14 +1088,16 @@ export function App() {
   // Public Marketing Site (standalone full-screen view)
   if (activeView === 'marketing') {
     return (
-      <div className="h-screen w-screen overflow-y-auto scrollbar-thin bg-[#131314] text-[#e3e3e3] font-sans antialiased">
+      <div className="min-h-screen w-full overflow-x-hidden bg-[#131314] text-[#e3e3e3] font-sans antialiased">
         <MarketingSite
-          onLaunchApp={handleLaunchWorkspace}
+          onLaunchApp={() => navigateToView(isGeminiEnabled ? 'chat' : 'documents')}
           onOpenPricing={() => setIsPricingModalOpen(true)}
           onOpenBlog={(slug) => navigateToBlog(slug ?? null)}
+          onOpenLegal={(type) => setLegalModalType(type)}
           usageState={usageState}
           currentUser={currentUser}
         />
+        <LegalTrustModal type={legalModalType} onClose={() => setLegalModalType(null)} />
         <ToastContainer toasts={toasts} onDismiss={removeToast} />
         {isPricingModalOpen && (
           <PricingModal
@@ -979,25 +1153,11 @@ export function App() {
         onDeleteChat={handleDeleteChat}
         onOpenUpgrade={() => setIsPricingModalOpen(true)}
         onOpenSettings={() => {
-          if (isSuperAdmin) setActiveView('admin');
+          if (isSuperAdmin) navigateToView('admin');
           else setIsSettingsOpen(true);
         }}
         activeView={activeView}
-        onToggleView={(view) => {
-          if (view === 'blog') {
-            navigateToBlog(null);
-            return;
-          }
-          if (view === 'marketing') {
-            navigateHome();
-            return;
-          }
-          if (view === 'chat' && !isGeminiEnabled) {
-            setActiveView('documents');
-            return;
-          }
-          setActiveView(view);
-        }}
+        onToggleView={navigateToView}
         geminiEnabled={isGeminiEnabled}
         isAdmin={isSuperAdmin}
         onOpenTemplates={() => setIsTemplateBuilderOpen(true)}
@@ -1008,19 +1168,19 @@ export function App() {
       {/* 2. Main Center Body */}
       <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden bg-[#131314] relative">
         {/* Top Header */}
-        <header className="flex justify-between items-center px-4 py-3 border-b border-[#3c4043]/30 bg-[#131314] z-20 shrink-0">
-          <div className="flex items-center gap-3">
+        <header className="flex justify-between items-center gap-2 px-3 sm:px-4 py-3 border-b border-[#3c4043]/30 bg-[#131314] z-20 shrink-0 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             {collapsed && (
               <button
                 type="button"
                 onClick={() => setCollapsed(false)}
-                className="p-2 hover:bg-[#2d2e30] rounded-full text-[#c4c7c5] hover:text-white transition-colors cursor-pointer"
+                className="p-2 hover:bg-[#2d2e30] rounded-full text-[#c4c7c5] hover:text-white transition-colors cursor-pointer shrink-0"
                 title="Expand sidebar"
               >
                 <Menu size={18} />
               </button>
             )}
-            <h1 className="text-xl font-medium tracking-tight text-[#e3e3e3]">PulseNote AI</h1>
+            <span className="text-base sm:text-xl font-medium tracking-tight text-[#e3e3e3] truncate">PulseNote AI</span>
 
             {/* Note usage counter in header */}
             <div className="hidden lg:flex items-center gap-2 ml-2">
@@ -1056,7 +1216,7 @@ export function App() {
               {isGeminiEnabled && (
                 <button
                   type="button"
-                  onClick={() => setActiveView('chat')}
+                  onClick={() => navigateToView('chat')}
                   className={`px-3 py-1 rounded-full transition-colors font-medium cursor-pointer ${
                     activeView === 'chat'
                       ? 'bg-[#2d2e30] text-white shadow-sm'
@@ -1068,7 +1228,7 @@ export function App() {
               )}
               <button
                 type="button"
-                onClick={() => setActiveView('documents')}
+                onClick={() => navigateToView('documents')}
                 className={`px-3 py-1 rounded-full transition-colors font-medium cursor-pointer ${
                   activeView === 'documents'
                     ? 'bg-[#2d2e30] text-white shadow-sm'
@@ -1079,7 +1239,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveView('gallery')}
+                onClick={() => navigateToView('gallery')}
                 className={`px-3 py-1 rounded-full transition-colors font-medium cursor-pointer ${
                   activeView === 'gallery'
                     ? 'bg-[#2d2e30] text-white shadow-sm'
@@ -1185,115 +1345,119 @@ export function App() {
             onShowToast={addToast}
           />
         ) : activeView === 'chat' && isGeminiEnabled ? (
-          <div className="flex-1 flex flex-col overflow-y-auto px-4 sm:px-6 py-4 scrollbar-thin">
-            {messages.length === 0 ? (
-              /* Focused Clinical & Enterprise Documentation Empty State */
-              <div className="max-w-[800px] w-full mx-auto mt-[6vh] flex-1 flex flex-col justify-start">
-                <h1 className="text-3xl md:text-4xl font-semibold mb-2 tracking-tight text-white">
-                  Hello, {currentUser?.name ? currentUser.name.split(' ')[0] : 'Clinician'}
-                </h1>
-                <p className="text-sm text-[#9aa0a6] mb-8">
-                  Paste an encounter dictation or choose a deterministic clinical or enterprise template below.
-                </p>
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+            <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 scrollbar-thin">
+              {messages.length === 0 ? (
+                /* Focused Clinical & Enterprise Documentation Empty State */
+                <div className="max-w-[800px] w-full mx-auto mt-[4vh] pb-6 flex flex-col justify-start">
+                  <h1 className="text-2xl sm:text-3xl md:text-4xl font-semibold mb-2 tracking-tight text-white">
+                    Hello, {currentUser?.name ? currentUser.name.split(' ')[0] : 'Clinician'}
+                  </h1>
+                  <p className="text-sm text-[#9aa0a6] mb-6 sm:mb-8">
+                    Paste an encounter dictation or choose a deterministic clinical or enterprise template below.
+                  </p>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 mb-8">
-                  <button
-                    type="button"
-                    onClick={() => handleQuickAction('SOAP Note')}
-                    className="text-left bg-[#1e1f20] hover:bg-[#2d2e30] border border-[#3c4043]/40 p-4 rounded-2xl cursor-pointer transition-all shadow-sm flex flex-col justify-between h-[120px]"
-                  >
-                    <span className="text-sm font-medium text-[#e3e3e3]">SOAP Note</span>
-                    <div className="w-8 h-8 rounded-full bg-emerald-500/10 text-emerald-400 flex items-center justify-center self-end">
-                      <Stethoscope size={17} />
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleQuickAction('Discharge Summary')}
-                    className="text-left bg-[#1e1f20] hover:bg-[#2d2e30] border border-[#3c4043]/40 p-4 rounded-2xl cursor-pointer transition-all shadow-sm flex flex-col justify-between h-[120px]"
-                  >
-                    <span className="text-sm font-medium text-[#e3e3e3]">Discharge Summary</span>
-                    <div className="w-8 h-8 rounded-full bg-blue-500/10 text-blue-400 flex items-center justify-center self-end">
-                      <FileText size={17} />
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleQuickAction('Referral Letter')}
-                    className="text-left bg-[#1e1f20] hover:bg-[#2d2e30] border border-[#3c4043]/40 p-4 rounded-2xl cursor-pointer transition-all shadow-sm flex flex-col justify-between h-[120px]"
-                  >
-                    <span className="text-sm font-medium text-[#e3e3e3]">Referral Letter</span>
-                    <div className="w-8 h-8 rounded-full bg-indigo-500/10 text-indigo-400 flex items-center justify-center self-end">
-                      <Send size={17} />
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleQuickAction('Engineering RFC')}
-                    className="text-left bg-[#1e1f20] hover:bg-[#2d2e30] border border-[#3c4043]/40 p-4 rounded-2xl cursor-pointer transition-all shadow-sm flex flex-col justify-between h-[120px]"
-                  >
-                    <span className="text-sm font-medium text-[#e3e3e3]">Engineering RFC</span>
-                    <div className="w-8 h-8 rounded-full bg-amber-500/10 text-amber-400 flex items-center justify-center self-end">
-                      <Code2 size={17} />
-                    </div>
-                  </button>
-                </div>
-
-                {/* Guest Sign-In & Referral Prompt */}
-                {!currentUser && (
-                  <div className="p-4 rounded-2xl bg-[#1a1d26] border border-[#3c4043]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                    <div className="text-[#c4c7c5]">
-                      <span className="font-semibold text-white">Guest trial active (5 free notes/month).</span>{' '}
-                      Sign in to sync documents across devices and earn +5 bonus notes per colleague referral.
-                    </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 mb-6">
                     <button
                       type="button"
-                      onClick={() => setIsAuthModalOpen(true)}
-                      className="px-3.5 py-2 rounded-xl bg-[#4e8cff] hover:bg-[#3b78e7] text-white font-semibold shrink-0 cursor-pointer transition"
+                      onClick={() => handleQuickAction('SOAP Note')}
+                      className="text-left bg-[#1e1f20] hover:bg-[#2d2e30] border border-[#3c4043]/40 p-4 rounded-2xl cursor-pointer transition-all shadow-sm flex flex-col justify-between h-[112px]"
                     >
-                      Sign In / Save Notes
+                      <span className="text-sm font-medium text-[#e3e3e3]">SOAP Note</span>
+                      <div className="w-8 h-8 rounded-full bg-emerald-500/10 text-emerald-400 flex items-center justify-center self-end">
+                        <Stethoscope size={17} />
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleQuickAction('Discharge Summary')}
+                      className="text-left bg-[#1e1f20] hover:bg-[#2d2e30] border border-[#3c4043]/40 p-4 rounded-2xl cursor-pointer transition-all shadow-sm flex flex-col justify-between h-[112px]"
+                    >
+                      <span className="text-sm font-medium text-[#e3e3e3]">Discharge Summary</span>
+                      <div className="w-8 h-8 rounded-full bg-blue-500/10 text-blue-400 flex items-center justify-center self-end">
+                        <FileText size={17} />
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleQuickAction('Referral Letter')}
+                      className="text-left bg-[#1e1f20] hover:bg-[#2d2e30] border border-[#3c4043]/40 p-4 rounded-2xl cursor-pointer transition-all shadow-sm flex flex-col justify-between h-[112px]"
+                    >
+                      <span className="text-sm font-medium text-[#e3e3e3]">Referral Letter</span>
+                      <div className="w-8 h-8 rounded-full bg-indigo-500/10 text-indigo-400 flex items-center justify-center self-end">
+                        <Send size={17} />
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleQuickAction('Engineering RFC')}
+                      className="text-left bg-[#1e1f20] hover:bg-[#2d2e30] border border-[#3c4043]/40 p-4 rounded-2xl cursor-pointer transition-all shadow-sm flex flex-col justify-between h-[112px]"
+                    >
+                      <span className="text-sm font-medium text-[#e3e3e3]">Engineering RFC</span>
+                      <div className="w-8 h-8 rounded-full bg-amber-500/10 text-amber-400 flex items-center justify-center self-end">
+                        <Code2 size={17} />
+                      </div>
                     </button>
                   </div>
-                )}
-              </div>
-            ) : (
-              /* Structured Document Output Feed */
-              <div className="max-w-[800px] w-full mx-auto space-y-6 flex-1 py-4">
-                {messages.map((m) => (
-                  <ChatMessageBubble
-                    key={m.id}
-                    message={m}
-                    isPaidPlan={isPaidPlan}
-                    onOpenPricing={() => setIsPricingModalOpen(true)}
-                    onShowToast={addToast}
-                    onRetry={handleRetry}
-                  />
-                ))}
-                <div ref={chatBottomRef} />
-              </div>
-            )}
 
-            {/* Sticky PromptBar — strictly inside isGeminiEnabled branch */}
-            <div className="max-w-[800px] w-full mx-auto mt-auto pt-4 sticky bottom-4 z-20">
-              <PromptBar
-                input={input}
-                setInput={setInput}
-                onSend={handleSend}
-                onStop={handleStopGeneration}
-                isGenerating={isGenerating}
-                attachedFile={stagedAttachment}
-                onSetAttachedFile={setStagedAttachment}
-                toolMode={toolMode}
-                onSetToolMode={setToolMode}
-                onStartVoice={() => addToast('info', 'Voice dictation active. Speak into your microphone.')}
-                onShowToast={addToast}
-              />
-              <p className="text-[11px] text-center text-[#9aa0a6] mt-2.5">
-                AI-assisted draft. Do not enter patient-identifying information.
-              </p>
+                  {/* Guest Sign-In & Referral Prompt */}
+                  {!currentUser && (
+                    <div className="p-4 rounded-2xl bg-[#1a1d26] border border-[#3c4043]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                      <div className="text-[#c4c7c5]">
+                        <span className="font-semibold text-white">Guest trial active (5 free notes/month).</span>{' '}
+                        Sign in to sync documents across devices and earn +5 bonus notes per colleague referral.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setIsAuthModalOpen(true)}
+                        className="px-3.5 py-2 rounded-xl bg-[#4e8cff] hover:bg-[#3b78e7] text-white font-semibold shrink-0 cursor-pointer transition"
+                      >
+                        Sign In / Save Notes
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                /* Structured Document Output Feed */
+                <div className="max-w-[800px] w-full mx-auto space-y-6 py-4">
+                  {messages.map((m) => (
+                    <ChatMessageBubble
+                      key={m.id}
+                      message={m}
+                      isPaidPlan={isPaidPlan}
+                      onOpenPricing={() => setIsPricingModalOpen(true)}
+                      onShowToast={addToast}
+                      onRetry={handleRetry}
+                    />
+                  ))}
+                  <div ref={chatBottomRef} />
+                </div>
+              )}
+            </div>
+
+            {/* Non-overlapping Bottom PromptBar */}
+            <div className="shrink-0 px-3 sm:px-6 pb-3 pt-2 bg-[#131314]/95 border-t border-[#3c4043]/20 z-20">
+              <div className="max-w-[800px] w-full mx-auto">
+                <PromptBar
+                  input={input}
+                  setInput={setInput}
+                  onSend={handleSend}
+                  onStop={handleStopGeneration}
+                  isGenerating={isGenerating}
+                  attachedFile={stagedAttachment}
+                  onSetAttachedFile={setStagedAttachment}
+                  toolMode={toolMode}
+                  onSetToolMode={setToolMode}
+                  onStartVoice={() => addToast('info', 'Voice dictation active. Speak into your microphone.')}
+                  onShowToast={addToast}
+                />
+                <p className="text-[11px] text-center text-[#9aa0a6] mt-2">
+                  AI-assisted draft. Do not enter patient-identifying information.
+                </p>
+              </div>
             </div>
           </div>
         ) : (
@@ -1474,8 +1638,17 @@ export function App() {
         onClose={() => setIsSettingsOpen(false)}
         currentUser={currentUser}
         usageState={usageState}
+        notesUsedThisMonth={userFirestore.notesUsedThisMonth}
+        monthlyFreeAllowance={monthlyFreeAllowance}
         onOpenPricing={() => setIsPricingModalOpen(true)}
-        onOpenApiKey={() => addToast('info', 'API provider keys are managed securely on the server.')}
+        onOpenApiKey={() => setIsApiKeyModalOpen(true)}
+      />
+
+      {/* Personal OpenRouter API Key Modal */}
+      <ApiKeyModal
+        isOpen={isApiKeyModalOpen}
+        onClose={() => setIsApiKeyModalOpen(false)}
+        onSave={() => addToast('success', 'Personal API key saved in browser storage.')}
       />
 
       {/* Legal Onboarding Modal */}

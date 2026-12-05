@@ -122,7 +122,7 @@ export default function PromptBar({
   return (
     <div className="w-full max-w-[840px] mx-auto space-y-2">
       {/* Focused Document Mode Switcher */}
-      <div className="flex items-center justify-center gap-1.5 overflow-x-auto py-1 px-2 no-scrollbar">
+      <div className="flex flex-wrap items-center justify-center gap-1.5 py-1 px-2">
         {toolModes.map((m) => {
           const Icon = m.icon;
           const isActive = toolMode === m.id;

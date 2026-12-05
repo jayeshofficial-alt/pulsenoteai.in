@@ -27,7 +27,8 @@ export type AppActiveView =
   | 'pricing'
   | 'documents'
   | 'gallery'
-  | 'revenue';
+  | 'revenue'
+  | 'not_found';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -67,11 +68,21 @@ export default function Sidebar({
   onLogout,
 }: SidebarProps) {
   return (
-    <aside
-      className={`h-screen bg-[#1e1f20] text-[#e3e3e3] flex flex-col transition-all duration-300 z-30 select-none border-r border-[#3c4043]/40 ${
-        collapsed ? 'w-16 p-2' : 'w-72 p-3'
-      }`}
-    >
+    <>
+      {!collapsed && (
+        <div
+          className="fixed inset-0 bg-black/60 z-30 md:hidden"
+          onClick={() => setCollapsed(true)}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        className={`h-screen bg-[#1e1f20] text-[#e3e3e3] flex-col transition-all duration-300 select-none border-r border-[#3c4043]/40 shrink-0 ${
+          collapsed
+            ? 'hidden md:flex md:w-16 md:p-2'
+            : 'fixed inset-y-0 left-0 z-40 flex w-72 p-3 md:relative md:z-30'
+        }`}
+      >
       {/* Top action row */}
       <div className="flex items-center justify-between mb-3">
         <button
@@ -321,5 +332,6 @@ export default function Sidebar({
         )}
       </div>
     </aside>
+    </>
   );
 }

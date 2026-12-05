@@ -28,6 +28,10 @@ import {
   normalizeStructuredSections,
   isGeminiFeatureEnabledForUser,
   extractClientIp,
+  createSessionToken,
+  verifySessionToken,
+  validateSafeRemoteUrl,
+  escapeCsvCell,
 } from './server/coreGuards.js';
 
 export { BLOCKED_PATTERNS, precheck_prompt, generate_video };
@@ -69,7 +73,14 @@ try {
 const app = express();
 const port = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '100mb' }));
+app.use(
+  express.json({
+    limit: '100mb',
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf.toString('utf8');
+    },
+  })
+);
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
 // Baseline security headers. These are cheap, apply to every response, and
@@ -82,11 +93,17 @@ app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 // gives the clickjacking protection that matters without any load risk.
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  // Allow framing from AI Studio, Google Cloud Run, and Google domains so preview iframe loads smoothly
-  res.setHeader('Content-Security-Policy', "frame-ancestors 'self' https://*.google.com https://*.aistudio.google.com https://*.run.app *");
+  // Allow framing only from self and Google / AI Studio preview / Cloud Run domains
+  res.setHeader(
+    'Content-Security-Policy',
+    "frame-ancestors 'self' https://*.google.com https://*.aistudio.google.com https://*.googleusercontent.com https://*.usercontent.goog https://*.run.app"
+  );
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
-  res.setHeader('Access-Control-Allow-Headers', 'X-Requested-With, Content-Type, Authorization, x-admin-email, x-user-email, x-user-id');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'X-Requested-With, Content-Type, Authorization, x-auth-token, x-admin-email, x-user-email, x-user-id'
+  );
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'geolocation=()');
   if (req.method === 'OPTIONS') {
@@ -276,8 +293,12 @@ app.get('/api/video/proxy', async (req, res) => {
     if (!uri || typeof uri !== 'string') {
       return res.status(400).send('Missing video uri');
     }
+    const safeUrl = validateSafeRemoteUrl(uri, ['https:']);
+    if (!safeUrl) {
+      return res.status(400).send('Invalid or disallowed video uri');
+    }
 
-    const response = await fetch(uri);
+    const response = await fetch(safeUrl.toString(), { redirect: 'error' });
 
     if (!response.ok) {
       return res.status(response.status).send('Failed to fetch video');
@@ -333,8 +354,12 @@ app.get('/api/video/download', async (req, res) => {
     if (!uri || typeof uri !== 'string' || uri === 'undefined') {
       return res.status(404).send('No video stream available for download');
     }
+    const safeUrl = validateSafeRemoteUrl(uri, ['https:']);
+    if (!safeUrl) {
+      return res.status(400).send('Invalid or disallowed video uri');
+    }
 
-    const response = await fetch(uri);
+    const response = await fetch(safeUrl.toString(), { redirect: 'error' });
 
     if (!response.ok) {
       return res.status(response.status).send('Failed to fetch video for download');
@@ -360,6 +385,24 @@ app.get('/api/video/download', async (req, res) => {
     }
   }
 });
+
+function formatPublicAiError(err: any, fallbackMessage: string): { status: number; code: string; message: string } {
+  const raw = String(err?.message || '');
+  const isUnconfigured =
+    /not configured|API key|CODECRAFT_API_KEY|ITERACOMPUTE_API_KEY|OPENROUTER_API_KEY/i.test(raw);
+  if (isUnconfigured) {
+    return {
+      status: 503,
+      code: 'AI_PROVIDER_UNCONFIGURED',
+      message: 'AI documentation service is temporarily unavailable. Add your personal OpenRouter API key in Settings or try again shortly.',
+    };
+  }
+  return {
+    status: 500,
+    code: 'GENERATION_FAILED',
+    message: raw || fallbackMessage,
+  };
+}
 
 // Multi-turn Gemini Chatbot with Role Selection, Model Routing, and Streaming
 // Models: gemini-3.1-pro-preview (complex / Pro), gemini-3.5-flash (general), gemini-3.1-flash-lite (fast)
@@ -479,8 +522,9 @@ app.post('/api/chat', async (req, res) => {
         }
         return;
       } catch (streamErr: any) {
+        const publicErr = formatPublicAiError(streamErr, 'Chat generation failed');
         if (!res.writableEnded) {
-          res.write(`data: ${JSON.stringify({ type: 'error', error: streamErr?.message || 'Chat generation failed' })}\n\n`);
+          res.write(`data: ${JSON.stringify({ type: 'error', error: publicErr.message, code: publicErr.code })}\n\n`);
           res.end();
         }
         return;
@@ -507,10 +551,11 @@ app.post('/api/chat', async (req, res) => {
     }
   } catch (err: any) {
     console.error('Chat endpoint error:', err);
+    const publicErr = formatPublicAiError(err, 'Chat generation failed');
     if (!res.headersSent) {
-      return res.status(500).json({ error: err.message || 'Chat generation failed' });
+      return res.status(publicErr.status).json({ error: publicErr.message, code: publicErr.code });
     } else if (!res.writableEnded) {
-      res.write(`data: ${JSON.stringify({ type: 'error', error: err.message || 'Chat generation failed' })}\n\n`);
+      res.write(`data: ${JSON.stringify({ type: 'error', error: publicErr.message, code: publicErr.code })}\n\n`);
       return res.end();
     }
   }
@@ -717,13 +762,10 @@ app.post('/api/openrouter/chat', async (req, res) => {
   }
 });
 
-// Provide OPENROUTER_API_KEY to admin users only (never expose to visitors)
-app.get('/api/openrouter/key', (req, res) => {
-  const email = (req.query.email as string) || '';
-  const isAdmin = store.isStrictAdminEmail(email);
-  if (!isAdmin) {
-    return res.status(403).json({ error: 'Admin access required', configured: false, apiKey: '' });
-  }
+// Provide OPENROUTER_API_KEY to verified admin users only (never expose to visitors)
+app.get('/api/openrouter/key', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const key = getResolvedOpenRouterKey();
   return res.json({
     configured: Boolean(key),
@@ -843,11 +885,45 @@ const PULSENOTE_ADMIN_EMAILS = [
   'contact@pulsenoteai.com',
 ];
 
-export async function verifyServerFirebaseUser(req: express.Request) {
+const SESSION_SIGNING_SECRET =
+  process.env.AUTH_SESSION_SECRET ||
+  process.env.SESSION_SECRET ||
+  crypto.randomBytes(32).toString('hex');
+
+export interface AuthenticatedCaller {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  role: 'admin' | 'user' | 'client';
+  source: 'session' | 'firebase';
+}
+
+function extractCallerToken(req: express.Request): string | null {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.split('Bearer ')[1].trim();
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) return token;
+  }
+  const headerToken = req.headers['x-auth-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) {
+    return headerToken.trim();
+  }
+  return null;
+}
+
+export async function verifyServerFirebaseUser(req: express.Request) {
+  const token = extractCallerToken(req);
   if (!token) return null;
+
+  // Support verified HMAC session tokens issued by /api/auth/login or /api/auth/resolve-profile
+  const session = verifySessionToken(token, SESSION_SIGNING_SECRET);
+  if (session) {
+    return {
+      uid: session.uid,
+      email: session.email,
+      emailVerified: true,
+    };
+  }
 
   try {
     if (firebaseConfig?.apiKey) {
@@ -878,6 +954,51 @@ export async function verifyServerFirebaseUser(req: express.Request) {
 export function isAuthorizedAdmin(user: { email?: string; emailVerified?: boolean } | null) {
   if (!user || !user.email) return false;
   return PULSENOTE_ADMIN_EMAILS.includes(user.email.toLowerCase().trim()) && user.emailVerified === true;
+}
+
+async function authenticateRequest(req: express.Request): Promise<AuthenticatedCaller | null> {
+  const token = extractCallerToken(req);
+  if (!token) return null;
+
+  const session = verifySessionToken(token, SESSION_SIGNING_SECRET);
+  if (session) {
+    return {
+      uid: session.uid,
+      email: session.email,
+      emailVerified: true,
+      role: session.role,
+      source: 'session',
+    };
+  }
+
+  const fbUser = await verifyServerFirebaseUser(req);
+  if (!fbUser) return null;
+  return {
+    uid: fbUser.uid,
+    email: fbUser.email,
+    emailVerified: fbUser.emailVerified,
+    role: isAuthorizedAdmin(fbUser) ? 'admin' : 'user',
+    source: 'firebase',
+  };
+}
+
+async function requireAuth(req: express.Request, res: express.Response): Promise<AuthenticatedCaller | null> {
+  const caller = await authenticateRequest(req);
+  if (!caller) {
+    res.status(401).json({ error: 'UNAUTHORIZED', message: 'Valid authentication token is required.' });
+    return null;
+  }
+  return caller;
+}
+
+async function requireAdmin(req: express.Request, res: express.Response): Promise<AuthenticatedCaller | null> {
+  const caller = await requireAuth(req, res);
+  if (!caller) return null;
+  if (!isAuthorizedAdmin(caller)) {
+    res.status(403).json({ error: 'FORBIDDEN', message: 'Administrator privileges required.' });
+    return null;
+  }
+  return caller;
 }
 
 /**
@@ -930,41 +1051,28 @@ export let currentFeatureSettings: ServerFeatureSettings = {
 };
 
 // Server-side admin authorization check helper & middleware
-async function checkAdminAccess(req: express.Request): Promise<{ ok: boolean; email?: string }> {
-  const auth = req.headers.authorization || '';
-  const adminEmail = ((req.headers['x-admin-email'] || req.query.adminEmail || req.body?.adminEmail || '') as string).toLowerCase().trim();
-
-  if (auth.includes('ADMIN_TOKEN')) {
-    return { ok: true, email: adminEmail || 'admin@pulsenoteai.in' };
+async function checkAdminAccess(req: express.Request): Promise<{ ok: boolean; status?: number; email?: string }> {
+  const caller = await authenticateRequest(req);
+  if (!caller) {
+    return { ok: false, status: 401 };
   }
-
-  if (adminEmail && store.isStrictAdminEmail(adminEmail)) {
-    return { ok: true, email: adminEmail };
+  if (!isAuthorizedAdmin(caller)) {
+    return { ok: false, status: 403 };
   }
-
-  if (auth.startsWith('Bearer ')) {
-    const verifiedUser = await verifyServerFirebaseUser(req);
-    if (verifiedUser && isAuthorizedAdmin(verifiedUser)) {
-      return { ok: true, email: verifiedUser.email };
-    }
-  }
-
-  return { ok: false };
+  return { ok: true, email: caller.email };
 }
 
 app.use('/api/admin', async (req, res, next) => {
-  if ((req.path === '/features' || req.path === '/health') && req.method === 'GET') {
+  if ((req.path === '/features' || req.path === '/settings') && req.method === 'GET') {
     return next();
   }
   const access = await checkAdminAccess(req);
   if (!access.ok) {
-    return res.status(403).json({
-      error: 'FORBIDDEN',
-      message: 'Admin access restricted to authorized administrators.',
+    const status = access.status || 403;
+    return res.status(status).json({
+      error: status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+      message: status === 401 ? 'Valid authentication token is required.' : 'Admin access restricted to authorized administrators.',
     });
-  }
-  if (access.email && !req.headers['x-admin-email']) {
-    req.headers['x-admin-email'] = access.email;
   }
   next();
 });
@@ -978,7 +1086,9 @@ app.get('/api/admin/features', (_req, res) => {
 });
 
 // Admin External Services & Database Health Status Check (/api/admin/health)
-app.get('/api/admin/health', async (_req, res) => {
+app.get('/api/admin/health', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const healthResults: Record<string, any> = {
     timestamp: new Date().toISOString(),
     status: 'healthy',
@@ -1026,7 +1136,7 @@ app.get('/api/admin/health', async (_req, res) => {
   };
 
   // 4. Razorpay Payment Gateway Health
-  const razorpayKey = process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID || RAZORPAY_KEY_ID;
+  const razorpayKey = process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || '';
   healthResults.services.razorpay = {
     name: 'Razorpay Payment Gateway',
     status: Boolean(razorpayKey) ? 'ok' : 'degraded',
@@ -1118,7 +1228,9 @@ app.post('/api/admin/features', async (req, res) => {
 });
 
 // Admin Audit Log API Endpoint (/api/admin/audit-logs)
-app.get(['/api/admin/audit-logs', '/api/admin/logs'], (_req, res) => {
+app.get(['/api/admin/audit-logs', '/api/admin/logs'], async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const logs = store.getAdminAuditLogs();
     return res.json({ success: true, logs });
@@ -1128,10 +1240,12 @@ app.get(['/api/admin/audit-logs', '/api/admin/logs'], (_req, res) => {
 });
 
 // Admin User Ban/Unban API Endpoint
-app.post('/api/admin/users/:id/ban', (req, res) => {
+app.post('/api/admin/users/:id/ban', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const { id } = req.params;
   const { isBanned, reason = '' } = req.body || {};
-  const adminEmail = (req.headers['x-admin-email'] || req.body?.adminEmail || 'admin@pulsenoteai.in') as string;
+  const adminEmail = admin.email;
 
   try {
     const user = store.findUserById(id);
@@ -1166,11 +1280,13 @@ app.post('/api/admin/users/:id/ban', (req, res) => {
 });
 
 // Admin User Subscription / Premium Status Change API Endpoint
-app.post(['/api/admin/users/:id/premium', '/api/admin/users/:id/plan'], (req, res) => {
+app.post(['/api/admin/users/:id/premium', '/api/admin/users/:id/plan'], async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const { id } = req.params;
   const { plan = 'free', tier } = req.body || {};
   const targetPlan = tier || plan;
-  const adminEmail = (req.headers['x-admin-email'] || req.body?.adminEmail || 'admin@pulsenoteai.in') as string;
+  const adminEmail = admin.email;
 
   try {
     const user = store.findUserById(id);
@@ -1210,10 +1326,12 @@ app.post(['/api/admin/users/:id/premium', '/api/admin/users/:id/plan'], (req, re
 });
 
 // Admin User Manual Pro Tenure Grant API Endpoint
-app.post('/api/admin/users/:id/grant', (req, res) => {
+app.post('/api/admin/users/:id/grant', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const { id } = req.params;
   const { amount = 30, unit = 'days' } = req.body || {};
-  const adminEmail = (req.headers['x-admin-email'] || req.body?.adminEmail || 'admin@pulsenoteai.in') as string;
+  const adminEmail = admin.email;
 
   try {
     const user = store.findUserById(id);
@@ -1242,9 +1360,11 @@ app.post('/api/admin/users/:id/grant', (req, res) => {
 });
 
 // Admin Permanent User Deletion Endpoint
-app.delete('/api/admin/users/:id', (req, res) => {
+app.delete('/api/admin/users/:id', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const { id } = req.params;
-  const adminEmail = (req.headers['x-admin-email'] || req.body?.adminEmail || 'admin@pulsenoteai.in') as string;
+  const adminEmail = admin.email;
 
   try {
     const result = store.deleteUser(id);
@@ -1340,18 +1460,13 @@ function getUserState(uid: string) {
 // "Share with a colleague — both get 5 extra notes"
 // ==========================================
 app.get('/api/referrals/me', async (req, res) => {
-  const user = await verifyServerFirebaseUser(req);
-  const queryEmail = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
-  const uid =
-    user?.uid ||
-    (typeof req.query.userId === 'string' && req.query.userId.trim()) ||
-    (queryEmail ? `email_${queryEmail}` : '');
-  if (!uid) {
+  const user = await authenticateRequest(req);
+  if (!user) {
     return res.status(401).json({ error: 'Sign in to get your personal referral link.' });
   }
+  const uid = user.uid;
   const acc = getUserState(uid);
-  if (user?.email) acc.email = user.email;
-  else if (queryEmail && !acc.email) acc.email = queryEmail;
+  if (user.email) acc.email = user.email;
   const shareUrl = `https://pulsenoteai.in/?ref=${acc.referralCode}`;
   return res.json({
     success: true,
@@ -1366,16 +1481,12 @@ app.get('/api/referrals/me', async (req, res) => {
 });
 
 app.post('/api/referrals/redeem', async (req, res) => {
-  const user = await verifyServerFirebaseUser(req);
-  const bodyEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-  const uid =
-    user?.uid ||
-    (typeof req.body?.userId === 'string' && req.body.userId.trim()) ||
-    (bodyEmail ? `email_${bodyEmail}` : '');
-  const rawCode = typeof req.body?.referralCode === 'string' ? req.body.referralCode.trim().toUpperCase() : '';
-  if (!uid) {
+  const user = await authenticateRequest(req);
+  if (!user) {
     return res.status(401).json({ error: 'Please sign in to redeem a referral code.' });
   }
+  const uid = user.uid;
+  const rawCode = typeof req.body?.referralCode === 'string' ? req.body.referralCode.trim().toUpperCase() : '';
   if (!rawCode || rawCode.length < 4) {
     return res.status(400).json({ error: 'Valid referral code is required.' });
   }
@@ -1850,9 +1961,10 @@ app.post('/api/notes/generate', async (req, res) => {
     });
   } catch (err: any) {
     console.error('[DeterministicEngine] Error:', err);
-    return res.status(500).json({
-      error: 'GENERATION_FAILED',
-      message: err.message || 'Documentation generation failed. Please click Retry.',
+    const publicErr = formatPublicAiError(err, 'Documentation generation failed. Please click Retry.');
+    return res.status(publicErr.status).json({
+      error: publicErr.code,
+      message: publicErr.message,
     });
   }
 });
@@ -1930,9 +2042,10 @@ Rules:
     });
   } catch (err: any) {
     console.error('[ICD-10] Suggestion error:', err);
-    return res.status(500).json({
-      error: 'ICD10_FAILED',
-      message: err?.message || 'Could not generate ICD-10 suggestions. Please retry.',
+    const publicErr = formatPublicAiError(err, 'Could not generate ICD-10 suggestions. Please retry.');
+    return res.status(publicErr.status).json({
+      error: publicErr.code === 'AI_PROVIDER_UNCONFIGURED' ? publicErr.code : 'ICD10_FAILED',
+      message: publicErr.message,
     });
   }
 });
@@ -2523,37 +2636,39 @@ ${STUDIO_JSON_CONTRACT}`;
 // ==========================================
 
 // GET /api/documents - List user saved documents
-app.get('/api/documents', (req, res) => {
-  const userId = (req.query.userId || req.headers['x-user-id'] || 'user_guest') as string;
-  const userEmail = (req.query.userEmail || req.headers['x-user-email'] || '') as string;
-  const docs = store.getUserDocuments(userEmail || userId);
+app.get('/api/documents', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  const docs = store.getUserDocuments(caller.email || caller.uid);
   return res.json({ success: true, documents: docs });
 });
 
 // GET /api/documents/:id - Get single document with full version history
-app.get('/api/documents/:id', (req, res) => {
-  const userId = (req.query.userId || req.headers['x-user-id'] || '') as string;
-  const userEmail = (req.query.userEmail || req.headers['x-user-email'] || '') as string;
+app.get('/api/documents/:id', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
   const doc = store.getDocumentById(req.params.id);
   if (!doc) {
     return res.status(404).json({ error: 'DOCUMENT_NOT_FOUND', message: 'Document not found' });
   }
   // Documents are private (may contain PHI): require the caller to be the owner.
-  if (!store.isDocumentOwnedBy(req.params.id, userId, userEmail)) {
+  if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
     return res.status(403).json({ error: 'FORBIDDEN', message: 'You do not have access to this document.' });
   }
   return res.json({ success: true, document: doc });
 });
 
 // POST /api/documents - Save new document
-app.post('/api/documents', (req, res) => {
-  const { userId = 'user_guest', userEmail, title, templateType, rawInput, sections, unverifiedTokens, clinicalNotice, dataRetentionNotice } = req.body;
+app.post('/api/documents', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  const { title, templateType, rawInput, sections, unverifiedTokens, clinicalNotice, dataRetentionNotice } = req.body;
   if (!templateType || !sections) {
     return res.status(400).json({ error: 'INVALID_DATA', message: 'templateType and sections are required' });
   }
 
   const doc = store.saveDocument(
-    userId,
+    caller.uid,
     {
       title: title || `${templateType.toUpperCase()} Record`,
       templateType,
@@ -2563,24 +2678,26 @@ app.post('/api/documents', (req, res) => {
       clinicalNotice,
       dataRetentionNotice,
     },
-    userEmail
+    caller.email
   );
 
   return res.json({ success: true, document: doc });
 });
 
 // PUT /api/documents/:id - Update document sections or title, appending to version history
-app.put('/api/documents/:id', (req, res) => {
-  const { userId = 'user_guest', userEmail, title, sections, summary, unverifiedTokens } = req.body;
+app.put('/api/documents/:id', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  const { title, sections, summary, unverifiedTokens } = req.body;
   try {
-    if (!store.isDocumentOwnedBy(req.params.id, userId, userEmail)) {
+    if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
       return res.status(403).json({ error: 'FORBIDDEN', message: 'You do not have access to this document.' });
     }
     const updated = store.updateDocument(
-      userId,
+      caller.uid,
       req.params.id,
       { title, sections, summary, unverifiedTokens },
-      userEmail
+      caller.email
     );
     return res.json({ success: true, document: updated });
   } catch (err: any) {
@@ -2589,13 +2706,14 @@ app.put('/api/documents/:id', (req, res) => {
 });
 
 // POST /api/documents/:id/duplicate - Duplicate document
-app.post('/api/documents/:id/duplicate', (req, res) => {
-  const { userId = 'user_guest', userEmail } = req.body;
+app.post('/api/documents/:id/duplicate', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
   try {
-    if (!store.isDocumentOwnedBy(req.params.id, userId, userEmail)) {
+    if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
       return res.status(403).json({ error: 'FORBIDDEN', message: 'You do not have access to this document.' });
     }
-    const duplicated = store.duplicateDocument(userId, req.params.id, userEmail);
+    const duplicated = store.duplicateDocument(caller.uid, req.params.id, caller.email);
     return res.json({ success: true, document: duplicated });
   } catch (err: any) {
     return res.status(400).json({ error: 'DUPLICATION_FAILED', message: err?.message || 'Failed to duplicate document' });
@@ -2603,12 +2721,13 @@ app.post('/api/documents/:id/duplicate', (req, res) => {
 });
 
 // DELETE /api/documents/:id - Delete document
-app.delete('/api/documents/:id', (req, res) => {
-  const { userId = 'user_guest' } = req.body || {};
-  if (!store.isDocumentOwnedBy(req.params.id, userId, req.body?.userEmail)) {
+app.delete('/api/documents/:id', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
     return res.status(403).json({ error: 'FORBIDDEN', message: 'You do not have access to this document.' });
   }
-  const ok = store.deleteDocument(userId, req.params.id);
+  const ok = store.deleteDocument(caller.uid, req.params.id);
   if (ok) {
     return res.json({ success: true, message: 'Document deleted successfully' });
   }
@@ -2616,13 +2735,15 @@ app.delete('/api/documents/:id', (req, res) => {
 });
 
 // POST /api/documents/:id/submit-review — draft → in_review
-app.post('/api/documents/:id/submit-review', (req, res) => {
+app.post('/api/documents/:id/submit-review', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
   try {
-    const { by = 'author', note, userId, userEmail } = req.body || {};
-    if (!store.isDocumentOwnedBy(req.params.id, userId || by, userEmail)) {
+    const { note } = req.body || {};
+    if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
       return res.status(403).json({ error: 'FORBIDDEN', message: 'You do not have access to this document.' });
     }
-    const doc = store.submitDocumentForReview(req.params.id, String(by), note ? String(note) : undefined);
+    const doc = store.submitDocumentForReview(req.params.id, caller.email || caller.uid, note ? String(note) : undefined);
     return res.json({ success: true, document: doc });
   } catch (err: any) {
     return res.status(400).json({ error: 'REVIEW_SUBMIT_FAILED', message: err?.message || 'Failed to submit for review' });
@@ -2630,13 +2751,15 @@ app.post('/api/documents/:id/submit-review', (req, res) => {
 });
 
 // POST /api/documents/:id/sign-off — in_review → signed_off (locks edits)
-app.post('/api/documents/:id/sign-off', (req, res) => {
+app.post('/api/documents/:id/sign-off', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
   try {
-    const { by = 'reviewer', note, userId, userEmail } = req.body || {};
-    if (!store.isDocumentOwnedBy(req.params.id, userId || by, userEmail)) {
+    const { note } = req.body || {};
+    if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
       return res.status(403).json({ error: 'FORBIDDEN', message: 'You do not have access to this document.' });
     }
-    const doc = store.signOffDocument(req.params.id, String(by), note ? String(note) : undefined);
+    const doc = store.signOffDocument(req.params.id, caller.email || caller.uid, note ? String(note) : undefined);
     return res.json({ success: true, document: doc });
   } catch (err: any) {
     return res.status(400).json({ error: 'SIGNOFF_FAILED', message: err?.message || 'Failed to sign off document' });
@@ -2644,13 +2767,15 @@ app.post('/api/documents/:id/sign-off', (req, res) => {
 });
 
 // POST /api/documents/:id/reopen — signed_off/in_review → draft
-app.post('/api/documents/:id/reopen', (req, res) => {
+app.post('/api/documents/:id/reopen', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
   try {
-    const { by = 'author', note, userId, userEmail } = req.body || {};
-    if (!store.isDocumentOwnedBy(req.params.id, userId || by, userEmail)) {
+    const { note } = req.body || {};
+    if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
       return res.status(403).json({ error: 'FORBIDDEN', message: 'You do not have access to this document.' });
     }
-    const doc = store.reopenDocument(req.params.id, String(by), note ? String(note) : undefined);
+    const doc = store.reopenDocument(req.params.id, caller.email || caller.uid, note ? String(note) : undefined);
     return res.json({ success: true, document: doc });
   } catch (err: any) {
     return res.status(400).json({ error: 'REOPEN_FAILED', message: err?.message || 'Failed to reopen document' });
@@ -2658,13 +2783,10 @@ app.post('/api/documents/:id/reopen', (req, res) => {
 });
 
 // POST /api/user/delete-account - Permanently delete user account and all saved data (Requirement 3)
-app.post(['/api/user/delete-account', '/api/user/account/delete'], (req, res) => {
-  const { userId, email } = req.body || {};
-  const identifier = email || userId || (req.headers['x-user-email'] as string) || (req.headers['x-user-id'] as string);
-
-  if (!identifier) {
-    return res.status(400).json({ error: 'MISSING_IDENTIFIER', message: 'User ID or Email is required to delete account.' });
-  }
+app.post(['/api/user/delete-account', '/api/user/account/delete'], async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  const identifier = caller.email || caller.uid;
 
   try {
     const result = store.deleteUserAccountAndData(identifier);
@@ -2695,30 +2817,47 @@ app.post(['/api/auth/logout', '/api/logout'], (req, res) => {
 // Upfront yearly one-time orders: Pro ₹5,508/yr, Team ₹299/seat/mo billed yearly
 // Credit packs (100 credits ₹299, 500 credits ₹1199, Template Setup ₹2999)
 // ==========================================
-const RAZORPAY_KEY_ID =
-  process.env.RAZORPAY_KEY_ID ||
-  process.env.VITE_RAZORPAY_KEY_ID ||
-  process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
-  'rzp_live_To8VhLeb57Fbsw';
+function getRazorpayKeyId(): string {
+  return (
+    process.env.RAZORPAY_KEY_ID ||
+    process.env.VITE_RAZORPAY_KEY_ID ||
+    process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
+    ''
+  ).trim();
+}
 
-const RAZORPAY_KEY_SECRET =
-  process.env.RAZORPAY_KEY_SECRET || 'I4mxqneWvMb027K2n1lYEnPG';
+function getRazorpayKeySecret(): string {
+  return (process.env.RAZORPAY_KEY_SECRET || '').trim();
+}
 
-const RAZORPAY_WEBHOOK_SECRET =
-  process.env.RAZORPAY_WEBHOOK_SECRET || 'pulse_webhook_secret_123';
+function getRazorpayWebhookSecret(): string {
+  return (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+}
 
-const razorpayClient = new Razorpay({
-  key_id: RAZORPAY_KEY_ID,
-  key_secret: RAZORPAY_KEY_SECRET,
-});
+function getRazorpayClient(): Razorpay {
+  const key_id = getRazorpayKeyId();
+  const key_secret = getRazorpayKeySecret();
+  if (!key_id || !key_secret) {
+    throw new Error('RAZORPAY_NOT_CONFIGURED: Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in your environment.');
+  }
+  return new Razorpay({ key_id, key_secret });
+}
 
 // GET /api/razorpay/config - Public endpoint to retrieve current Razorpay Key ID
 app.get(['/api/razorpay/config', '/api/razorpay/key'], (_req, res) => {
+  const keyId = getRazorpayKeyId();
+  if (!keyId) {
+    return res.status(503).json({
+      success: false,
+      error: 'RAZORPAY_NOT_CONFIGURED',
+      message: 'Razorpay Key ID is not configured.',
+    });
+  }
   return res.json({
     success: true,
-    keyId: RAZORPAY_KEY_ID,
-    key_id: RAZORPAY_KEY_ID,
-    key: RAZORPAY_KEY_ID,
+    keyId,
+    key_id: keyId,
+    key: keyId,
   });
 });
 
@@ -2770,6 +2909,8 @@ app.post(['/api/create-order', '/api/razorpay/create-order'], async (req, res) =
       receipt: receipt || `rcpt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
     };
 
+    const razorpayClient = getRazorpayClient();
+    const keyId = getRazorpayKeyId();
     const order = await razorpayClient.orders.create(options);
 
     return res.json({
@@ -2779,8 +2920,8 @@ app.post(['/api/create-order', '/api/razorpay/create-order'], async (req, res) =
       amount: order.amount,
       currency: order.currency,
       receipt: order.receipt,
-      key_id: RAZORPAY_KEY_ID,
-      keyId: RAZORPAY_KEY_ID,
+      key_id: keyId,
+      keyId,
       packId,
       plan,
     });
@@ -2814,13 +2955,8 @@ function resolveBillingKey(plan: string, billing: string): string {
 
 app.post('/api/razorpay/create-subscription', async (req, res) => {
   try {
-    const keyId =
-      process.env.RAZORPAY_KEY_ID ||
-      process.env.VITE_RAZORPAY_KEY_ID ||
-      process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
-      RAZORPAY_KEY_ID;
-
-    const keySecret = process.env.RAZORPAY_KEY_SECRET || RAZORPAY_KEY_SECRET;
+    const keyId = getRazorpayKeyId();
+    const client = getRazorpayClient();
     // Per-tier Razorpay Plan IDs (each Razorpay Plan has a FIXED amount, so
     // each tier needs its own plan). Pin real IDs in env;
     // otherwise the server auto-creates them and logs the IDs to pin.
@@ -2831,8 +2967,6 @@ app.post('/api/razorpay/create-subscription', async (req, res) => {
     const { plan = 'pro', seats = 3, billing = 'monthly' } = req.body || {};
     const billingKey = resolveBillingKey(plan, billing);
     const tier = BILLING_MATRIX[billingKey];
-
-    const client = new Razorpay({ key_id: keyId, key_secret: keySecret });
 
     // Validate or auto-create the Razorpay Plan for this exact billing tier.
     // (A Razorpay Plan's amount is immutable, so each tier needs its own plan.)
@@ -2919,7 +3053,8 @@ app.post('/api/razorpay/create-subscription', async (req, res) => {
 // Payment verification (/api/razorpay/verify-subscription and /api/verify-payment)
 app.post(['/api/verify-payment', '/api/razorpay/verify-payment', '/api/razorpay/verify-subscription'], async (req, res) => {
   try {
-    const keySecret = process.env.RAZORPAY_KEY_SECRET || 'He2gokLsxHVTPl1eqEv0bfPu';
+    const keySecret = getRazorpayKeySecret();
+    const razorpayClient = getRazorpayClient();
 
     const {
       razorpay_payment_id,
@@ -2948,28 +3083,26 @@ app.post(['/api/verify-payment', '/api/razorpay/verify-payment', '/api/razorpay/
       });
     }
 
-    // Determine payload string for HMAC-SHA256 signature verification
+    // Determine payload string for timing-safe HMAC-SHA256 signature verification
     // Razorpay subscription signature: razorpay_payment_id + "|" + razorpay_subscription_id
     // Razorpay order signature: razorpay_order_id + "|" + razorpay_payment_id
-    let expectedSignature = crypto
+    const safeEqualHex = (a: string, b: string): boolean => {
+      const aBuf = Buffer.from(String(a || '').trim(), 'utf8');
+      const bBuf = Buffer.from(String(b || '').trim(), 'utf8');
+      return aBuf.length > 0 && aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
+    };
+
+    const subFormatSig = crypto
       .createHmac('sha256', keySecret)
       .update(`${pId}|${subIdOrOrderId}`)
       .digest('hex');
+    const orderFormatSig = crypto
+      .createHmac('sha256', keySecret)
+      .update(`${subIdOrOrderId}|${pId}`)
+      .digest('hex');
 
-    if (expectedSignature !== sig) {
-      // Also check order format order_id|payment_id
-      const orderFormatSig = crypto
-        .createHmac('sha256', keySecret)
-        .update(`${subIdOrOrderId}|${pId}`)
-        .digest('hex');
-
-      if (orderFormatSig === sig) {
-        expectedSignature = orderFormatSig;
-      }
-    }
-
-    if (expectedSignature !== sig) {
-      console.error('[Razorpay] Signature mismatch:', { sig, expectedSignature, pId, subIdOrOrderId });
+    if (!safeEqualHex(subFormatSig, sig) && !safeEqualHex(orderFormatSig, sig)) {
+      console.error('[Razorpay] Signature mismatch for ID:', subIdOrOrderId);
       return res.status(400).json({
         success: false,
         error: 'INVALID_SIGNATURE',
@@ -3129,13 +3262,7 @@ app.post(['/api/verify-payment', '/api/razorpay/verify-payment', '/api/razorpay/
 // Client polls this after checkout until status is active/charged (or timeout).
 app.get('/api/razorpay/subscription/:id', async (req, res) => {
   try {
-    const keySecret = process.env.RAZORPAY_KEY_SECRET || RAZORPAY_KEY_SECRET;
-    const keyId =
-      process.env.RAZORPAY_KEY_ID ||
-      process.env.VITE_RAZORPAY_KEY_ID ||
-      process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
-      RAZORPAY_KEY_ID;
-    const client = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    const client = getRazorpayClient();
     const sub: any = await client.subscriptions.fetch(req.params.id);
     const status = String(sub?.status || 'unknown').toLowerCase();
     const active = ['active', 'authenticated', 'charged'].includes(status) ||
@@ -3173,12 +3300,10 @@ app.get('/api/razorpay/subscription/:id', async (req, res) => {
 // Razorpay Webhook endpoint (Section 4 & 5)
 app.post(['/razorpayWebhook', '/api/razorpay/webhook'], (req, res) => {
   const signature = req.headers['x-razorpay-signature'] as string;
-  const payload = JSON.stringify(req.body);
+  const payload = (req as any).rawBody || JSON.stringify(req.body);
+  const webhookSecret = getRazorpayWebhookSecret();
 
-  // SECURITY: this endpoint grants paid entitlements, so a valid signature is
-  // mandatory. Previously a mismatch was only logged, which let anyone POST a
-  // forged "subscription.charged" body and upgrade any account for free.
-  if (!RAZORPAY_WEBHOOK_SECRET) {
+  if (!webhookSecret) {
     console.error('[RazorpayWebhook] Rejected: RAZORPAY_WEBHOOK_SECRET is not configured.');
     return res.status(500).json({ status: 'error', reason: 'webhook_secret_not_configured' });
   }
@@ -3187,7 +3312,7 @@ app.post(['/razorpayWebhook', '/api/razorpay/webhook'], (req, res) => {
     return res.status(400).json({ status: 'error', reason: 'missing_signature' });
   }
   try {
-    const valid = verifyRazorpayWebhookSignature(payload, signature, RAZORPAY_WEBHOOK_SECRET);
+    const valid = verifyRazorpayWebhookSignature(payload, signature, webhookSecret);
     if (!valid) {
       console.warn('[RazorpayWebhook] Rejected: signature mismatch.');
       return res.status(400).json({ status: 'error', reason: 'invalid_signature' });
@@ -5354,7 +5479,13 @@ app.post('/api/auth/activate', (req, res) => {
   }
 });
 
-// Email Login (Handles both Hardcoded Super Admin and General Users)
+function sanitizeUserForResponse<T extends Record<string, any>>(user: T): Omit<T, 'activationToken'> {
+  if (!user || typeof user !== 'object') return user;
+  const { activationToken: _omit, ...rest } = user;
+  return rest;
+}
+
+// Email Login (Handles Super Admin and General Users)
 app.post('/api/auth/login', (req, res) => {
   try {
     const { email, password } = req.body;
@@ -5368,11 +5499,15 @@ app.post('/api/auth/login', (req, res) => {
     if (store.isStrictAdminEmail(cleanEmail)) {
       const adminUser = store.verifyAdminLogin(cleanEmail, password);
       if (adminUser) {
+        const token = createSessionToken(
+          { uid: adminUser.id, email: adminUser.email, role: 'admin' },
+          SESSION_SIGNING_SECRET
+        );
         return res.json({
           success: true,
           role: 'admin',
-          token: `ADMIN_TOKEN_${adminUser.id}_${Date.now()}`,
-          user: adminUser,
+          token,
+          user: sanitizeUserForResponse(adminUser),
         });
       } else {
         return res.status(401).json({ error: 'Invalid admin credentials.' });
@@ -5395,30 +5530,34 @@ app.post('/api/auth/login', (req, res) => {
       });
     }
 
-    if (user.status === 'suspended') {
+    if (user.status === 'suspended' || user.status === 'banned') {
       return res.status(403).json({ error: 'Your account is suspended. Please contact admin.' });
     }
 
+    const token = createSessionToken(
+      { uid: user.id, email: user.email, role: user.role },
+      SESSION_SIGNING_SECRET
+    );
     return res.json({
       success: true,
       role: user.role,
-      token: `USER_TOKEN_${user.id}`,
-      user,
+      token,
+      user: sanitizeUserForResponse(user),
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Login failed' });
   }
 });
 
-// Resolve or Sync User Profile with RBAC & Admin Verification
-app.post('/api/auth/resolve-profile', (req, res) => {
+// Resolve or Sync User Profile with RBAC & Admin Verification (requires verified token)
+app.post('/api/auth/resolve-profile', async (req, res) => {
   try {
-    const { email, name, avatarUrl } = req.body;
-    if (!email) {
-      return res.status(400).json({ error: 'Email is required.' });
-    }
-    const cleanEmail = email.trim().toLowerCase();
-    const isAdmin = store.isStrictAdminEmail(cleanEmail);
+    const caller = await requireAuth(req, res);
+    if (!caller || !caller.email) return;
+
+    const { name, avatarUrl } = req.body || {};
+    const cleanEmail = caller.email.trim().toLowerCase();
+    const isAdmin = isAuthorizedAdmin(caller);
 
     let user = store.findUserByEmail(cleanEmail);
     if (!user) {
@@ -5429,12 +5568,13 @@ app.post('/api/auth/resolve-profile', (req, res) => {
           name: name || cleanEmail.split('@')[0] || 'User',
           email: cleanEmail,
           mobile: '',
-          password: 'firebase_oauth_user',
+          password: crypto.randomBytes(24).toString('base64url'),
           privacyConsent: true,
         });
         user = registered.user;
         user.isActivated = true;
         user.status = 'active';
+        user.activationToken = undefined;
       }
     }
 
@@ -5454,16 +5594,21 @@ app.post('/api/auth/resolve-profile', (req, res) => {
     }
 
     const resolvedUser = {
-      ...user,
+      ...sanitizeUserForResponse(user),
       avatarUrl: avatarUrl || (user as any).avatarUrl || '',
     };
+
+    const token = createSessionToken(
+      { uid: user.id, email: user.email, role: isAdmin ? 'admin' : user.role },
+      SESSION_SIGNING_SECRET
+    );
 
     return res.json({
       success: true,
       isAdmin,
       isPro: isAdmin || user.subscription?.isPro || false,
       user: resolvedUser,
-      token: isAdmin ? `ADMIN_TOKEN_${user.id}_${Date.now()}` : `USER_TOKEN_${user.id}`,
+      token,
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to resolve user profile' });
@@ -5471,13 +5616,11 @@ app.post('/api/auth/resolve-profile', (req, res) => {
 });
 
 // Get Current User Profile & Fresh Subscription Tenure
-app.get('/api/auth/me', (req, res) => {
-  const userId = (req.query.userId as string) || (req.headers.authorization?.replace('Bearer ', ''));
-  if (!userId) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
+app.get('/api/auth/me', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
 
-  const user = store.findUserById(userId) || store.findUserByEmail(userId);
+  const user = store.findUserByEmail(caller.email) || store.findUserById(caller.uid);
   if (!user) {
     return res.status(404).json({ error: 'User not found' });
   }
@@ -5485,7 +5628,7 @@ app.get('/api/auth/me', (req, res) => {
   // Trigger real-time check for expiration
   store.checkAndProcessExpirations();
 
-  return res.json({ user });
+  return res.json({ user: sanitizeUserForResponse(user) });
 });
 
 // Flexible OTP Password Reset Request (SMS, Email, Both)
@@ -5498,12 +5641,14 @@ app.post('/api/auth/forgot-password/request-otp', (req, res) => {
 
     const { otp, mobile } = store.createPasswordResetOtp(email, channel as any);
     const maskedMobile = mobile ? `${mobile.slice(0, 3)}••••${mobile.slice(-3)}` : 'registered mobile';
+    const allowDevPreview =
+      process.env.NODE_ENV !== 'production' && process.env.ALLOW_DEV_OTP_PREVIEW === 'true';
 
     return res.json({
       success: true,
       message: `A 6-digit OTP has been sent via ${channel.toUpperCase()}${channel !== 'email' ? ` to ${maskedMobile}` : ''}.`,
       channel,
-      otpPreviewForDev: otp, // Preview token for immediate interactive test
+      ...(allowDevPreview ? { otpPreviewForDev: otp } : {}),
     });
   } catch (err: any) {
     return res.status(400).json({ error: err.message || 'Failed to send OTP' });
@@ -5532,18 +5677,22 @@ app.post('/api/auth/forgot-password/verify-otp', (req, res) => {
 // 3. CLIENT DASHBOARD: BILLING & TENURE
 // ==========================================
 
-app.get('/api/user/billing', (req, res) => {
-  const userId = req.query.userId as string;
-  if (!userId) {
-    return res.status(400).json({ error: 'User ID is required' });
-  }
+app.get('/api/user/billing', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+
+  const requestedUserId = typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
+  const targetUser =
+    isAuthorizedAdmin(caller) && requestedUserId
+      ? store.findUserById(requestedUserId)
+      : store.findUserByEmail(caller.email) || store.findUserById(caller.uid);
 
   store.checkAndProcessExpirations();
-  const user = store.findUserById(userId);
-  const payments = store.getUserPayments(userId);
+  const resolvedId = targetUser?.id || caller.uid;
+  const payments = store.getUserPayments(resolvedId);
 
   return res.json({
-    userSubscription: user?.subscription || {
+    userSubscription: targetUser?.subscription || {
       tier: 'free',
       isPro: false,
       startDate: Date.now(),
@@ -5554,7 +5703,20 @@ app.get('/api/user/billing', (req, res) => {
 });
 
 // Automated Subscription Expiration Manual Trigger / Background Cron
-app.post('/api/cron/check-expirations', (_req, res) => {
+app.post('/api/cron/check-expirations', async (req, res) => {
+  const cronSecret = process.env.CRON_SECRET || '';
+  const rawCronHeader = req.headers['x-cron-secret'];
+  const providedSecret = typeof rawCronHeader === 'string' ? rawCronHeader : '';
+  const validCron =
+    Boolean(cronSecret && providedSecret) &&
+    providedSecret.length === cronSecret.length &&
+    crypto.timingSafeEqual(Buffer.from(providedSecret, 'utf8'), Buffer.from(cronSecret, 'utf8'));
+
+  if (!validCron) {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+  }
+
   const result = store.checkAndProcessExpirations();
   return res.json({
     success: true,
@@ -5568,7 +5730,9 @@ app.post('/api/cron/check-expirations', (_req, res) => {
 // ==========================================
 
 // User Directory: Name, Email, Mobile, Password management, Privacy Policy consent status with timestamp
-app.get('/api/admin/users', (req, res) => {
+app.get('/api/admin/users', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   store.checkAndProcessExpirations();
   const search = ((req.query.search as string) || '').toLowerCase().trim();
   const filter = ((req.query.filter as string) || 'all').toLowerCase().trim();
@@ -5579,7 +5743,9 @@ app.get('/api/admin/users', (req, res) => {
   const formattedUsers = rawUsers.map((u: any) => {
     const isPro = !!(u.subscription?.isPro || u.role === 'admin');
     const isBanned = u.status === 'banned' || u.isBanned === true;
+    const sanitized = sanitizeUserForResponse(u);
     return {
+      ...sanitized,
       _id: u.id,
       id: u.id,
       name: u.name || 'User',
@@ -5589,7 +5755,6 @@ app.get('/api/admin/users', (req, res) => {
       chats: u.dailyPromptCount ? u.dailyPromptCount * 8 + 12 : 14,
       createdAt: u.createdAt ? new Date(u.createdAt).toISOString() : new Date().toISOString(),
       premiumUntil: u.subscription?.expiresAt ? new Date(u.subscription.expiresAt).toISOString() : null,
-      ...u,
     };
   });
 
@@ -5623,7 +5788,9 @@ app.get('/api/admin/users', (req, res) => {
 });
 
 // CSV Export Endpoint for Premium Users
-app.get('/api/admin/users/export', (req, res) => {
+app.get('/api/admin/users/export', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const search = ((req.query.search as string) || '').toLowerCase().trim();
     const rawUsers = store.getAllUsers();
@@ -5655,9 +5822,16 @@ app.get('/api/admin/users/export', (req, res) => {
 
     const header = 'Name,Email,Plan,Chats,Status,Joined Date,Premium Until\n';
     const rows = premiumUsers
-      .map(
-        (u) =>
-          `"${u.name}","${u.email}","${u.plan}",${u.chats || 0},"${u.isBanned ? 'Banned' : 'Active'}","${new Date(u.createdAt).toLocaleDateString()}","${u.premiumUntil ? new Date(u.premiumUntil).toLocaleDateString() : '-'}"`
+      .map((u) =>
+        [
+          escapeCsvCell(u.name),
+          escapeCsvCell(u.email),
+          escapeCsvCell(u.plan),
+          Number(u.chats || 0),
+          escapeCsvCell(u.isBanned ? 'Banned' : 'Active'),
+          escapeCsvCell(new Date(u.createdAt).toLocaleDateString()),
+          escapeCsvCell(u.premiumUntil ? new Date(u.premiumUntil).toLocaleDateString() : '-'),
+        ].join(',')
       )
       .join('\n');
 
@@ -5673,7 +5847,9 @@ app.get('/api/admin/users/export', (req, res) => {
 });
 
 // Admin Ban / Unban User Action
-app.post('/api/admin/users/:userId/ban', (req, res) => {
+app.post('/api/admin/users/:userId/ban', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const { isBanned } = req.body;
@@ -5697,7 +5873,9 @@ app.post('/api/admin/users/:userId/ban', (req, res) => {
 });
 
 // Admin Make Premium / Revoke Premium Action
-app.post('/api/admin/users/:userId/premium', (req, res) => {
+app.post('/api/admin/users/:userId/premium', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const { plan } = req.body; // 'premium' or 'free'
@@ -5718,7 +5896,9 @@ app.post('/api/admin/users/:userId/premium', (req, res) => {
 });
 
 // Update User Status or Privacy Consent
-app.post('/api/admin/users/:userId/status', (req, res) => {
+app.post('/api/admin/users/:userId/status', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const { status, isActivated } = req.body;
@@ -5730,7 +5910,9 @@ app.post('/api/admin/users/:userId/status', (req, res) => {
 });
 
 // Super Admin Direct User Password Reset
-app.post('/api/admin/users/:userId/reset-password', (req, res) => {
+app.post('/api/admin/users/:userId/reset-password', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const { newPassword } = req.body;
@@ -5745,7 +5927,9 @@ app.post('/api/admin/users/:userId/reset-password', (req, res) => {
 });
 
 // Admin Permanent User Deletion with Safeguard
-app.delete('/api/admin/users/:userId', (req, res) => {
+app.delete('/api/admin/users/:userId', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const result = store.deleteUser(userId);
@@ -5760,7 +5944,9 @@ app.delete('/api/admin/users/:userId', (req, res) => {
 });
 
 // Admin Subscription Override (Free/Pro switch, custom renewal date, lifetime unlimited)
-app.post('/api/admin/users/:userId/subscription', (req, res) => {
+app.post('/api/admin/users/:userId/subscription', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const { tier = 'pro_monthly', isPro, expiresAt, lifetime } = req.body;
@@ -5781,29 +5967,9 @@ app.post('/api/admin/users/:userId/subscription', (req, res) => {
 });
 
 // Manual Premium Grant Tool (Days, Months, Years)
-app.post('/api/admin/grant-premium', (req, res) => {
-  try {
-    const { userId, amount = 1, unit = 'months' } = req.body;
-    if (!userId) {
-      return res.status(400).json({ error: 'User ID is required' });
-    }
-    if (!['days', 'months', 'years'].includes(unit)) {
-      return res.status(400).json({ error: 'Unit must be days, months, or years' });
-    }
-
-    const updatedUser = store.grantPremiumAccess(userId, Number(amount), unit);
-    return res.json({
-      success: true,
-      message: `Granted ${amount} ${unit} of Pro access to ${updatedUser.name}`,
-      user: updatedUser,
-    });
-  } catch (err: any) {
-    return res.status(400).json({ error: err.message });
-  }
-});
-
-// Manual Premium Grant Tool (Days, Months, Years)
-app.post('/api/admin/grant-premium', (req, res) => {
+app.post('/api/admin/grant-premium', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId, amount = 1, unit = 'months' } = req.body;
     if (!userId) {
@@ -5827,23 +5993,17 @@ app.post('/api/admin/grant-premium', (req, res) => {
 // =========================================================================
 // SUBSCRIPTION & REVENUE ADMIN API — restricted to the revenue whitelist
 // (jayeshofficial@gmail.com, contact@pulsenoteai.com). Every route below
-// rejects non-whitelisted callers with 403, regardless of role flags.
+// verifies a signed session token or Firebase ID token and rejects non-whitelisted callers with 401/403.
 // =========================================================================
 
-/** Resolve the caller's admin email from header / query / body. */
-function revenueAdminEmail(req: any): string {
-  const fromHeader = req.headers['x-admin-email'];
-  const email =
-    (Array.isArray(fromHeader) ? fromHeader[0] : fromHeader) ||
-    req.query.adminEmail ||
-    req.body?.adminEmail ||
-    '';
-  return String(email || '').toLowerCase().trim();
-}
-
-function requireRevenueAdmin(req: any, res: any): string | null {
-  const email = revenueAdminEmail(req);
-  if (!email || !store.isSubscriptionAdminEmail(email)) {
+async function requireRevenueAdmin(req: express.Request, res: express.Response): Promise<string | null> {
+  const caller = await requireAuth(req, res);
+  if (!caller) return null;
+  if (
+    !caller.email ||
+    !store.isSubscriptionAdminEmail(caller.email) ||
+    !caller.emailVerified
+  ) {
     res.status(403).json({
       success: false,
       error: 'FORBIDDEN',
@@ -5851,7 +6011,7 @@ function requireRevenueAdmin(req: any, res: any): string | null {
     });
     return null;
   }
-  return email;
+  return caller.email;
 }
 
 function subscriptionRow(u: any) {
@@ -5884,8 +6044,8 @@ function subscriptionRow(u: any) {
 }
 
 // GET /api/admin/subscriptions/users — paginated + searchable enriched rows
-app.get('/api/admin/subscriptions/users', (req, res) => {
-  if (!requireRevenueAdmin(req, res)) return;
+app.get('/api/admin/subscriptions/users', async (req, res) => {
+  if (!(await requireRevenueAdmin(req, res))) return;
   try {
     store.checkAndProcessExpirations?.();
     const search = String(req.query.search || '').toLowerCase().trim();
@@ -5918,8 +6078,8 @@ app.get('/api/admin/subscriptions/users', (req, res) => {
 });
 
 // PATCH /api/admin/subscriptions/users/:id/expiry — set plan expiry (ms epoch or null=lifetime)
-app.patch('/api/admin/subscriptions/users/:id/expiry', (req, res) => {
-  const adminEmail = requireRevenueAdmin(req, res);
+app.patch('/api/admin/subscriptions/users/:id/expiry', async (req, res) => {
+  const adminEmail = await requireRevenueAdmin(req, res);
   if (!adminEmail) return;
   try {
     const { expiresAt } = req.body || {};
@@ -5938,8 +6098,8 @@ app.patch('/api/admin/subscriptions/users/:id/expiry', (req, res) => {
 });
 
 // POST /api/admin/subscriptions/users/:id/plan — start/end plan with dynamic amount
-app.post('/api/admin/subscriptions/users/:id/plan', (req, res) => {
-  const adminEmail = requireRevenueAdmin(req, res);
+app.post('/api/admin/subscriptions/users/:id/plan', async (req, res) => {
+  const adminEmail = await requireRevenueAdmin(req, res);
   if (!adminEmail) return;
   try {
     const { action, plan = 'pro', billing = 'monthly', seats = 1, amount = 0, months = 1, paymentMethod = 'ADMIN_MANUAL' } = req.body || {};
@@ -5971,8 +6131,8 @@ app.post('/api/admin/subscriptions/users/:id/plan', (req, res) => {
 });
 
 // PATCH /api/admin/subscriptions/users/:id/ai-flags — toggle Image/Video access
-app.patch('/api/admin/subscriptions/users/:id/ai-flags', (req, res) => {
-  const adminEmail = requireRevenueAdmin(req, res);
+app.patch('/api/admin/subscriptions/users/:id/ai-flags', async (req, res) => {
+  const adminEmail = await requireRevenueAdmin(req, res);
   if (!adminEmail) return;
   try {
     const { aiImageEnabled, aiVideoEnabled } = req.body || {};
@@ -5988,8 +6148,8 @@ app.patch('/api/admin/subscriptions/users/:id/ai-flags', (req, res) => {
 });
 
 // GET /api/admin/subscriptions/analytics?range=daily|monthly|yearly|custom&from&to
-app.get('/api/admin/subscriptions/analytics', (req, res) => {
-  if (!requireRevenueAdmin(req, res)) return;
+app.get('/api/admin/subscriptions/analytics', async (req, res) => {
+  if (!(await requireRevenueAdmin(req, res))) return;
   try {
     const range = String(req.query.range || 'monthly').toLowerCase();
     const now = new Date();
@@ -6023,7 +6183,7 @@ app.get('/api/admin/subscriptions/analytics', (req, res) => {
 
 // GET /api/admin/subscriptions/export.xlsx — full subscription report download
 app.get('/api/admin/subscriptions/export.xlsx', async (req, res) => {
-  if (!requireRevenueAdmin(req, res)) return;
+  if (!(await requireRevenueAdmin(req, res))) return;
   try {
     const rows = store.getAllUsers().map(subscriptionRow);
     const header = [
@@ -6068,7 +6228,9 @@ app.get('/api/admin/subscriptions/export.xlsx', async (req, res) => {
 });
 
 // Super Admin Password Update
-app.post('/api/admin/change-password', (req, res) => {
+app.post('/api/admin/change-password', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { currentPassword, newPassword } = req.body;
     if (!currentPassword || !newPassword) {
@@ -6087,14 +6249,18 @@ app.post('/api/admin/change-password', (req, res) => {
 });
 
 // User Activity Logs (Search queries & solutions generated per user)
-app.get('/api/admin/activity-logs', (req, res) => {
+app.get('/api/admin/activity-logs', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const userId = req.query.userId as string;
   const logs = userId ? store.getUserActivityLogs(userId) : store.getAllActivityLogs();
   return res.json({ logs });
 });
 
 // Financial Analytics (Monthly, Yearly, Custom Range, Aggregate Totals)
-app.get('/api/admin/financials', (req, res) => {
+app.get('/api/admin/financials', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const { timeframe = 'monthly', startDate, endDate } = req.query;
   const payments = store.getAllPayments().filter((p) => p.status === 'completed');
 
@@ -6153,20 +6319,28 @@ app.get('/api/admin/settings', (_req, res) => {
   return res.json({ settings: store.getSettings() });
 });
 
-app.post('/api/admin/settings', (req, res) => {
+app.post('/api/admin/settings', async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const updates = req.body;
-    const updated = store.updateSettings(updates, 'jayeshofficial@gmail.com');
+    const updated = store.updateSettings(updates, admin.email);
     return res.json({ success: true, settings: updated });
   } catch (err: any) {
     return res.status(400).json({ error: err.message });
   }
 });
 
-// System Emails Log (For in-app verification & simulated testing)
-app.get('/api/system/emails', (req, res) => {
-  const email = req.query.email as string;
-  const emails = email ? store.getEmailsForUser(email) : store.getAllEmails();
+// System Emails Log (Authenticated: admins see all or filtered; users see only their own)
+app.get('/api/system/emails', async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  if (isAuthorizedAdmin(caller)) {
+    const email = req.query.email as string;
+    const emails = email ? store.getEmailsForUser(email) : store.getAllEmails();
+    return res.json({ emails });
+  }
+  const emails = store.getEmailsForUser(caller.email);
   return res.json({ emails });
 });
 
@@ -6597,12 +6771,12 @@ async function startServer() {
       '/blog/soap-note-templates-primary-care',
       '/blog/how-to-write-discharge-summary',
       '/blog/clinical-documentation-best-practices',
-      '/#pricing',
-      '/#soap-demo',
-      '/#faq',
-      '/#about',
-      '/#partners',
-      '/#templates',
+      '/templates',
+      '/partners',
+      '/pricing',
+      '/privacy',
+      '/terms',
+      '/refund',
     ];
     const body =
       `<?xml version="1.0" encoding="UTF-8"?>\n` +
@@ -6617,6 +6791,32 @@ async function startServer() {
     res.type('application/xml').send(body);
   });
 
+  const KNOWN_SPA_PATHS = new Set([
+    '/',
+    '/app',
+    '/chat',
+    '/blog',
+    '/admin',
+    '/team',
+    '/partners',
+    '/documents',
+    '/my-documents',
+    '/templates',
+    '/pricing',
+    '/privacy',
+    '/terms',
+    '/refund',
+    '/testimonials',
+    '/revenue',
+  ]);
+
+  const isKnownSpaRoute = (reqPath: string): boolean => {
+    const clean = reqPath.length > 1 ? reqPath.replace(/\/+$/, '') : reqPath;
+    if (KNOWN_SPA_PATHS.has(clean)) return true;
+    if (clean.startsWith('/blog/') || clean.startsWith('/templates/')) return true;
+    return false;
+  };
+
   const mountStaticSpa = () => {
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
@@ -6625,12 +6825,13 @@ async function startServer() {
       if (req.path.startsWith('/api/')) {
         return res.status(404).json({ error: 'API route not found' });
       }
+      const statusCode = isKnownSpaRoute(req.path) ? 200 : 404;
       if (fs.existsSync(distIndexPath)) {
-        return res.sendFile(distIndexPath);
+        return res.status(statusCode).sendFile(distIndexPath);
       }
       const rootIndex = path.join(__dirname, 'index.html');
       if (fs.existsSync(rootIndex)) {
-        return res.sendFile(rootIndex);
+        return res.status(statusCode).sendFile(rootIndex);
       }
       return res.status(503).send('PulseNote AI frontend build (dist/index.html) not found. Please run npm run build.');
     });

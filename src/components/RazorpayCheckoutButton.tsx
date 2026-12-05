@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CreditCard, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { getAuthHeaders } from '../lib/firebase';
 
 interface RazorpayCheckoutButtonProps {
   amountInINR: number; // e.g. 499 for ₹499
@@ -116,9 +117,7 @@ export const RazorpayCheckoutButton: React.FC<RazorpayCheckoutButtonProps> = ({
             // 4. Send all three parameter credentials to backend verification endpoint
             const verifyResponse = await fetch('/api/verify-payment', {
               method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-              },
+              headers: await getAuthHeaders(),
               body: JSON.stringify({
                 razorpay_payment_id: paymentResponse.razorpay_payment_id,
                 razorpay_order_id: paymentResponse.razorpay_order_id,

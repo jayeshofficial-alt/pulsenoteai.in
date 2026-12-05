@@ -309,10 +309,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 const { signInWithGoogle } = await import('../lib/firebase');
                 const firebaseUser = await signInWithGoogle();
                 if (firebaseUser && firebaseUser.email) {
-                  // Resolve profile authoritatively from backend
+                  const idToken = await firebaseUser.getIdToken();
+                  // Resolve profile authoritatively from backend using verified Firebase ID token
                   const res = await fetch('/api/auth/resolve-profile', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${idToken}`,
+                    },
                     body: JSON.stringify({
                       email: firebaseUser.email,
                       name: firebaseUser.displayName || firebaseUser.email.split('@')[0] || 'User',
@@ -323,7 +327,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   const data = await res.json();
                   if (!res.ok) throw new Error(data.error || 'Failed to authenticate.');
 
-                  onLoginSuccess(data.user, data.token || `USER_TOKEN_${data.user.id}`);
+                  onLoginSuccess(data.user, data.token || idToken);
                   onClose();
                 }
               } catch (authErr: any) {

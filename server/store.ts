@@ -16,18 +16,39 @@ const DB_FILE = path.join(DATA_DIR, 'db.json');
 // Official super-admin contact number (single source of truth)
 export const SUPERADMIN_MOBILE = '+919860215449';
 
+const PBKDF2_ITERATIONS = 100_000;
+
 // Password hashing helper using Node crypto PBKDF2
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.pbkdf2Sync(password, salt, 1000, 64, 'sha512').toString('hex');
-  return `${salt}:${hash}`;
+  const hash = crypto.pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, 64, 'sha512').toString('hex');
+  return `pbkdf2_v2:${PBKDF2_ITERATIONS}:${salt}:${hash}`;
 }
 
 export function verifyPassword(password: string, storedHash: string): boolean {
   if (!storedHash || !storedHash.includes(':')) return false;
-  const [salt, hash] = storedHash.split(':');
-  const verify = crypto.pbkdf2Sync(password, salt, 1000, 64, 'sha512').toString('hex');
-  return hash === verify;
+  let iterations = 1000;
+  let salt = '';
+  let expectedHex = '';
+
+  if (storedHash.startsWith('pbkdf2_v2:')) {
+    const parts = storedHash.split(':');
+    if (parts.length !== 4) return false;
+    iterations = Math.max(1000, Number(parts[1]) || PBKDF2_ITERATIONS);
+    salt = parts[2];
+    expectedHex = parts[3];
+  } else {
+    const parts = storedHash.split(':');
+    if (parts.length !== 2) return false;
+    [salt, expectedHex] = parts;
+  }
+
+  if (!salt || !expectedHex) return false;
+  const derivedHex = crypto.pbkdf2Sync(password, salt, iterations, 64, 'sha512').toString('hex');
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+  const derivedBuf = Buffer.from(derivedHex, 'hex');
+  if (expectedBuf.length === 0 || expectedBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, derivedBuf);
 }
 
 export interface DocumentVersion {
@@ -120,7 +141,10 @@ class Store {
   }
 
   private ensureAdminAccounts(db: DatabaseSchema) {
-    const defaultPassHash = hashPassword('Jayesh@123');
+    const bootstrapSecret =
+      process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim() ||
+      crypto.randomBytes(24).toString('base64url');
+    const defaultPassHash = hashPassword(bootstrapSecret);
 
     // 1. jayeshofficial@gmail.com
     let admin1 = db.users.find((u) => u.email.toLowerCase() === 'jayeshofficial@gmail.com');
@@ -223,11 +247,13 @@ class Store {
     // Default Seed Data
     const adminId = 'admin_root_jayesh';
     const adminEmail = 'jayeshofficial@gmail.com';
-    const adminPassHash = hashPassword('Jayesh@123');
+    const adminPassHash = hashPassword(
+      process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim() || crypto.randomBytes(24).toString('base64url')
+    );
 
-    // Seed initial client user for preview
+    // Seed initial client user for preview (non-static random password)
     const sampleClientId = 'user_sample_doctor';
-    const sampleClientPass = hashPassword('Doctor@2026');
+    const sampleClientPass = hashPassword(crypto.randomBytes(24).toString('base64url'));
     const now = Date.now();
 
     const initialUsers: UserProfile[] = [
@@ -373,7 +399,7 @@ class Store {
       userPasswords: {
         [adminId]: adminPassHash,
         [sampleClientId]: sampleClientPass,
-        ['user_sample_realtor']: hashPassword('Realtor@123'),
+        ['user_sample_realtor']: hashPassword(crypto.randomBytes(24).toString('base64url')),
       },
       passwordResetOtps: {},
       payments: initialPayments,
@@ -608,7 +634,13 @@ class Store {
     if (user.isActivated) {
       return user;
     }
-    if (user.activationToken !== token && token !== 'BYPASS_DEV') {
+    const storedBuf = Buffer.from(user.activationToken || '', 'utf8');
+    const providedBuf = Buffer.from(String(token || ''), 'utf8');
+    if (
+      storedBuf.length === 0 ||
+      storedBuf.length !== providedBuf.length ||
+      !crypto.timingSafeEqual(storedBuf, providedBuf)
+    ) {
       throw new Error('Invalid or expired activation token.');
     }
 
@@ -626,7 +658,7 @@ class Store {
       throw new Error('No account found with this email address.');
     }
 
-    const otp = Math.floor(100000 + Math.random() * 900000).toString(); // 6 digits
+    const otp = crypto.randomInt(100000, 1000000).toString(); // 6 digits CSPRNG
     const expiresAt = Date.now() + 15 * 60 * 1000; // 15 mins
 
     this.db.passwordResetOtps[user.email] = {
@@ -660,7 +692,12 @@ class Store {
     if (Date.now() > record.expiresAt) {
       throw new Error('The OTP code has expired. Please request a new one.');
     }
-    if (record.otp !== otp.trim()) {
+    const storedOtpBuf = Buffer.from(record.otp, 'utf8');
+    const providedOtpBuf = Buffer.from(otp.trim(), 'utf8');
+    if (
+      storedOtpBuf.length !== providedOtpBuf.length ||
+      !crypto.timingSafeEqual(storedOtpBuf, providedOtpBuf)
+    ) {
       throw new Error('Invalid OTP code. Please check and retry.');
     }
 

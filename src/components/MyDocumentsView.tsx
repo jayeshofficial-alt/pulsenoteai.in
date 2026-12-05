@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { exportNoteToPdf, exportNoteToDocx } from '../lib/exportUtils';
 import type { Icd10Suggestion } from '../types';
-import { auth } from '../lib/firebase';
+import { auth, getAuthHeaders } from '../lib/firebase';
 
 export interface DocumentVersion {
   version: number;
@@ -123,11 +123,14 @@ export const MyDocumentsView: React.FC<MyDocumentsViewProps> = ({
   const loadDocuments = async () => {
     setLoading(true);
     try {
-      const res = await fetch(
-        `/api/documents?userId=${encodeURIComponent(userId)}&userEmail=${encodeURIComponent(userEmail)}`
-      );
+      const headers = await getAuthHeaders();
+      if (!headers.Authorization) {
+        setDocuments([]);
+        return;
+      }
+      const res = await fetch('/api/documents', { headers });
       const data = await res.json();
-      if (data.documents) {
+      if (res.ok && data.documents) {
         setDocuments(data.documents);
       }
     } catch (err) {
@@ -194,7 +197,7 @@ export const MyDocumentsView: React.FC<MyDocumentsViewProps> = ({
     try {
       const res = await fetch(`/api/documents/${selectedDoc.id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           userId,
           userEmail,
@@ -261,7 +264,7 @@ export const MyDocumentsView: React.FC<MyDocumentsViewProps> = ({
     try {
       const res = await fetch(`/api/documents/${selectedDoc.id}/${action}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ by: userEmail || 'author', userId, userEmail }),
       });
       const data = await res.json();
@@ -290,7 +293,7 @@ export const MyDocumentsView: React.FC<MyDocumentsViewProps> = ({
     try {
       const res = await fetch(`/api/documents/${docId}`, {
         method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ userId, userEmail }),
       });
 
@@ -311,7 +314,7 @@ export const MyDocumentsView: React.FC<MyDocumentsViewProps> = ({
     try {
       const res = await fetch(`/api/documents/${docId}/duplicate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ userId, userEmail }),
       });
 
@@ -330,7 +333,7 @@ export const MyDocumentsView: React.FC<MyDocumentsViewProps> = ({
     try {
       const res = await fetch('/api/user/delete-account', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ userId, email: userEmail }),
       });
 

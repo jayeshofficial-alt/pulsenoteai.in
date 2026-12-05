@@ -14,16 +14,34 @@ import crypto from "crypto";
 var DATA_DIR = path.join(process.cwd(), ".data");
 var DB_FILE = path.join(DATA_DIR, "db.json");
 var SUPERADMIN_MOBILE = "+919860215449";
+var PBKDF2_ITERATIONS = 1e5;
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString("hex");
-  const hash = crypto.pbkdf2Sync(password, salt, 1e3, 64, "sha512").toString("hex");
-  return `${salt}:${hash}`;
+  const hash = crypto.pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, 64, "sha512").toString("hex");
+  return `pbkdf2_v2:${PBKDF2_ITERATIONS}:${salt}:${hash}`;
 }
 function verifyPassword(password, storedHash) {
   if (!storedHash || !storedHash.includes(":")) return false;
-  const [salt, hash] = storedHash.split(":");
-  const verify = crypto.pbkdf2Sync(password, salt, 1e3, 64, "sha512").toString("hex");
-  return hash === verify;
+  let iterations = 1e3;
+  let salt = "";
+  let expectedHex = "";
+  if (storedHash.startsWith("pbkdf2_v2:")) {
+    const parts = storedHash.split(":");
+    if (parts.length !== 4) return false;
+    iterations = Math.max(1e3, Number(parts[1]) || PBKDF2_ITERATIONS);
+    salt = parts[2];
+    expectedHex = parts[3];
+  } else {
+    const parts = storedHash.split(":");
+    if (parts.length !== 2) return false;
+    [salt, expectedHex] = parts;
+  }
+  if (!salt || !expectedHex) return false;
+  const derivedHex = crypto.pbkdf2Sync(password, salt, iterations, 64, "sha512").toString("hex");
+  const expectedBuf = Buffer.from(expectedHex, "hex");
+  const derivedBuf = Buffer.from(derivedHex, "hex");
+  if (expectedBuf.length === 0 || expectedBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, derivedBuf);
 }
 var DEFAULT_SETTINGS = {
   appTagline: "Professional Android-grade documentation engine for clinical, inspection, agile, and corporate notes",
@@ -55,7 +73,8 @@ var Store = class {
     }
   }
   ensureAdminAccounts(db) {
-    const defaultPassHash = hashPassword("Jayesh@123");
+    const bootstrapSecret = process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim() || crypto.randomBytes(24).toString("base64url");
+    const defaultPassHash = hashPassword(bootstrapSecret);
     let admin1 = db.users.find((u) => u.email.toLowerCase() === "jayeshofficial@gmail.com");
     if (!admin1) {
       admin1 = {
@@ -149,9 +168,11 @@ var Store = class {
     }
     const adminId = "admin_root_jayesh";
     const adminEmail = "jayeshofficial@gmail.com";
-    const adminPassHash = hashPassword("Jayesh@123");
+    const adminPassHash = hashPassword(
+      process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim() || crypto.randomBytes(24).toString("base64url")
+    );
     const sampleClientId = "user_sample_doctor";
-    const sampleClientPass = hashPassword("Doctor@2026");
+    const sampleClientPass = hashPassword(crypto.randomBytes(24).toString("base64url"));
     const now = Date.now();
     const initialUsers = [
       {
@@ -294,7 +315,7 @@ var Store = class {
       userPasswords: {
         [adminId]: adminPassHash,
         [sampleClientId]: sampleClientPass,
-        ["user_sample_realtor"]: hashPassword("Realtor@123")
+        ["user_sample_realtor"]: hashPassword(crypto.randomBytes(24).toString("base64url"))
       },
       passwordResetOtps: {},
       payments: initialPayments,
@@ -504,7 +525,9 @@ Please click the button below to verify your email and activate your account.`,
     if (user.isActivated) {
       return user;
     }
-    if (user.activationToken !== token && token !== "BYPASS_DEV") {
+    const storedBuf = Buffer.from(user.activationToken || "", "utf8");
+    const providedBuf = Buffer.from(String(token || ""), "utf8");
+    if (storedBuf.length === 0 || storedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(storedBuf, providedBuf)) {
       throw new Error("Invalid or expired activation token.");
     }
     user.isActivated = true;
@@ -519,7 +542,7 @@ Please click the button below to verify your email and activate your account.`,
     if (!user) {
       throw new Error("No account found with this email address.");
     }
-    const otp = Math.floor(1e5 + Math.random() * 9e5).toString();
+    const otp = crypto.randomInt(1e5, 1e6).toString();
     const expiresAt = Date.now() + 15 * 60 * 1e3;
     this.db.passwordResetOtps[user.email] = {
       otp,
@@ -553,7 +576,9 @@ This code expires in 15 minutes. If you did not request this, please ignore this
     if (Date.now() > record.expiresAt) {
       throw new Error("The OTP code has expired. Please request a new one.");
     }
-    if (record.otp !== otp.trim()) {
+    const storedOtpBuf = Buffer.from(record.otp, "utf8");
+    const providedOtpBuf = Buffer.from(otp.trim(), "utf8");
+    if (storedOtpBuf.length !== providedOtpBuf.length || !crypto.timingSafeEqual(storedOtpBuf, providedOtpBuf)) {
       throw new Error("Invalid OTP code. Please check and retry.");
     }
     const user = this.findUserByEmail(cleanEmail);
@@ -1882,12 +1907,12 @@ async function generateWithFallback(options) {
   const allMissingKeys = attempts.length > 0 && attempts.every((a) => a.error === "API key not configured");
   if (allMissingKeys) {
     throw new Error(
-      "No AI provider API key configured. Please set CODECRAFT_API_KEY, ITERACOMPUTE_API_KEY, or OPENROUTER_API_KEY (or VITE_* equivalents) in environment secrets, or add a key in AI Provider Settings."
+      "AI documentation engine is not configured on this server yet. Add your personal OpenRouter API key in Settings or try again shortly."
     );
   }
   const summary = attempts.map((a) => `${a.providerName} (${a.error || "failed"})`).join("; ");
   throw new Error(
-    `All 3 AI providers failed (CodeCraft API -> Iteracompute -> OpenRouter). Details: ${summary}`
+    `AI documentation request could not be completed (${summary}). Please retry or check your Settings.`
   );
 }
 async function* streamWithFallback(options) {
@@ -3093,6 +3118,105 @@ function extractClientIp(headers, fallbackIp) {
   }
   return (fallbackIp || "unknown_ip").replace(/^::ffff:/, "");
 }
+function createSessionToken(payload, secret, ttlMs = 24 * 60 * 60 * 1e3) {
+  if (!secret) {
+    throw new Error("Session signing secret is required.");
+  }
+  const fullPayload = {
+    uid: payload.uid,
+    email: payload.email.toLowerCase().trim(),
+    role: payload.role,
+    exp: Date.now() + ttlMs
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload), "utf8").toString("base64url");
+  const sig = crypto2.createHmac("sha256", secret).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+function verifySessionToken(token, secret) {
+  if (!token || !secret || typeof token !== "string") return null;
+  const parts = token.trim().split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto2.createHmac("sha256", secret).update(encoded).digest("base64url");
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expBuf = Buffer.from(expectedSig, "utf8");
+  if (sigBuf.length !== expBuf.length || !crypto2.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (!parsed?.uid || !parsed?.email || typeof parsed.exp !== "number") {
+      return null;
+    }
+    if (Date.now() > parsed.exp) {
+      return null;
+    }
+    return {
+      uid: String(parsed.uid),
+      email: String(parsed.email).toLowerCase().trim(),
+      role: parsed.role === "admin" ? "admin" : parsed.role === "client" ? "client" : "user",
+      exp: parsed.exp
+    };
+  } catch {
+    return null;
+  }
+}
+function isPrivateOrLoopbackIpv4(ip) {
+  const parts = ip.split(".").map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return false;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+function validateSafeRemoteUrl(rawUrl, allowedProtocols = ["https:"]) {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (!allowedProtocols.includes(parsed.protocol)) return null;
+  if (parsed.username || parsed.password) return null;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return null;
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host === "metadata.google.internal") {
+    return null;
+  }
+  if (isPrivateOrLoopbackIpv4(host)) return null;
+  if (host.includes(":")) {
+    if (host === "::" || host === "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+      return null;
+    }
+    const v4MappedDotted = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (v4MappedDotted && isPrivateOrLoopbackIpv4(v4MappedDotted[1])) {
+      return null;
+    }
+    const v4MappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (v4MappedHex) {
+      const hi = parseInt(v4MappedHex[1], 16);
+      const lo = parseInt(v4MappedHex[2], 16);
+      const ip4 = `${hi >> 8 & 255}.${hi & 255}.${lo >> 8 & 255}.${lo & 255}`;
+      if (isPrivateOrLoopbackIpv4(ip4)) {
+        return null;
+      }
+    }
+  }
+  return parsed;
+}
+function escapeCsvCell(value) {
+  const raw = value === null || value === void 0 ? "" : String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
 
 // server.ts
 var __filename = fileURLToPath(import.meta.url);
@@ -3125,14 +3249,27 @@ try {
 }
 var app = express();
 var port = Number(process.env.PORT) || 3e3;
-app.use(express.json({ limit: "100mb" }));
+app.use(
+  express.json({
+    limit: "100mb",
+    verify: (req, _res, buf) => {
+      req.rawBody = buf.toString("utf8");
+    }
+  })
+);
 app.use(express.urlencoded({ extended: true, limit: "100mb" }));
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Content-Security-Policy", "frame-ancestors 'self' https://*.google.com https://*.aistudio.google.com https://*.run.app *");
+  res.setHeader(
+    "Content-Security-Policy",
+    "frame-ancestors 'self' https://*.google.com https://*.aistudio.google.com https://*.googleusercontent.com https://*.usercontent.goog https://*.run.app"
+  );
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, PATCH");
-  res.setHeader("Access-Control-Allow-Headers", "X-Requested-With, Content-Type, Authorization, x-admin-email, x-user-email, x-user-id");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "X-Requested-With, Content-Type, Authorization, x-auth-token, x-admin-email, x-user-email, x-user-id"
+  );
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "geolocation=()");
   if (req.method === "OPTIONS") {
@@ -3282,7 +3419,11 @@ app.get("/api/video/proxy", async (req, res) => {
     if (!uri || typeof uri !== "string") {
       return res.status(400).send("Missing video uri");
     }
-    const response = await fetch(uri);
+    const safeUrl = validateSafeRemoteUrl(uri, ["https:"]);
+    if (!safeUrl) {
+      return res.status(400).send("Invalid or disallowed video uri");
+    }
+    const response = await fetch(safeUrl.toString(), { redirect: "error" });
     if (!response.ok) {
       return res.status(response.status).send("Failed to fetch video");
     }
@@ -3331,7 +3472,11 @@ app.get("/api/video/download", async (req, res) => {
     if (!uri || typeof uri !== "string" || uri === "undefined") {
       return res.status(404).send("No video stream available for download");
     }
-    const response = await fetch(uri);
+    const safeUrl = validateSafeRemoteUrl(uri, ["https:"]);
+    if (!safeUrl) {
+      return res.status(400).send("Invalid or disallowed video uri");
+    }
+    const response = await fetch(safeUrl.toString(), { redirect: "error" });
     if (!response.ok) {
       return res.status(response.status).send("Failed to fetch video for download");
     }
@@ -3353,6 +3498,22 @@ app.get("/api/video/download", async (req, res) => {
     }
   }
 });
+function formatPublicAiError(err, fallbackMessage) {
+  const raw = String(err?.message || "");
+  const isUnconfigured = /not configured|API key|CODECRAFT_API_KEY|ITERACOMPUTE_API_KEY|OPENROUTER_API_KEY/i.test(raw);
+  if (isUnconfigured) {
+    return {
+      status: 503,
+      code: "AI_PROVIDER_UNCONFIGURED",
+      message: "AI documentation service is temporarily unavailable. Add your personal OpenRouter API key in Settings or try again shortly."
+    };
+  }
+  return {
+    status: 500,
+    code: "GENERATION_FAILED",
+    message: raw || fallbackMessage
+  };
+}
 app.post("/api/chat", async (req, res) => {
   try {
     let {
@@ -3449,8 +3610,9 @@ app.post("/api/chat", async (req, res) => {
         }
         return;
       } catch (streamErr) {
+        const publicErr = formatPublicAiError(streamErr, "Chat generation failed");
         if (!res.writableEnded) {
-          res.write(`data: ${JSON.stringify({ type: "error", error: streamErr?.message || "Chat generation failed" })}
+          res.write(`data: ${JSON.stringify({ type: "error", error: publicErr.message, code: publicErr.code })}
 
 `);
           res.end();
@@ -3476,10 +3638,11 @@ app.post("/api/chat", async (req, res) => {
     }
   } catch (err) {
     console.error("Chat endpoint error:", err);
+    const publicErr = formatPublicAiError(err, "Chat generation failed");
     if (!res.headersSent) {
-      return res.status(500).json({ error: err.message || "Chat generation failed" });
+      return res.status(publicErr.status).json({ error: publicErr.message, code: publicErr.code });
     } else if (!res.writableEnded) {
-      res.write(`data: ${JSON.stringify({ type: "error", error: err.message || "Chat generation failed" })}
+      res.write(`data: ${JSON.stringify({ type: "error", error: publicErr.message, code: publicErr.code })}
 
 `);
       return res.end();
@@ -3635,12 +3798,9 @@ app.post("/api/openrouter/chat", async (req, res) => {
     return res.status(500).json({ error: err.message || "AI chat completion failed" });
   }
 });
-app.get("/api/openrouter/key", (req, res) => {
-  const email = req.query.email || "";
-  const isAdmin = store.isStrictAdminEmail(email);
-  if (!isAdmin) {
-    return res.status(403).json({ error: "Admin access required", configured: false, apiKey: "" });
-  }
+app.get("/api/openrouter/key", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const key = getResolvedOpenRouterKey();
   return res.json({
     configured: Boolean(key),
@@ -3737,11 +3897,30 @@ var PULSENOTE_ADMIN_EMAILS = [
   "contact@pulsenoteai.in",
   "contact@pulsenoteai.com"
 ];
-async function verifyServerFirebaseUser(req) {
+var SESSION_SIGNING_SECRET = process.env.AUTH_SESSION_SECRET || process.env.SESSION_SECRET || crypto3.randomBytes(32).toString("hex");
+function extractCallerToken(req) {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
-  const token = authHeader.split("Bearer ")[1].trim();
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const token = authHeader.slice(7).trim();
+    if (token) return token;
+  }
+  const headerToken = req.headers["x-auth-token"];
+  if (typeof headerToken === "string" && headerToken.trim()) {
+    return headerToken.trim();
+  }
+  return null;
+}
+async function verifyServerFirebaseUser(req) {
+  const token = extractCallerToken(req);
   if (!token) return null;
+  const session = verifySessionToken(token, SESSION_SIGNING_SECRET);
+  if (session) {
+    return {
+      uid: session.uid,
+      email: session.email,
+      emailVerified: true
+    };
+  }
   try {
     if (firebaseConfig?.apiKey) {
       const verifyRes = await fetch(
@@ -3771,6 +3950,46 @@ function isAuthorizedAdmin(user) {
   if (!user || !user.email) return false;
   return PULSENOTE_ADMIN_EMAILS.includes(user.email.toLowerCase().trim()) && user.emailVerified === true;
 }
+async function authenticateRequest(req) {
+  const token = extractCallerToken(req);
+  if (!token) return null;
+  const session = verifySessionToken(token, SESSION_SIGNING_SECRET);
+  if (session) {
+    return {
+      uid: session.uid,
+      email: session.email,
+      emailVerified: true,
+      role: session.role,
+      source: "session"
+    };
+  }
+  const fbUser = await verifyServerFirebaseUser(req);
+  if (!fbUser) return null;
+  return {
+    uid: fbUser.uid,
+    email: fbUser.email,
+    emailVerified: fbUser.emailVerified,
+    role: isAuthorizedAdmin(fbUser) ? "admin" : "user",
+    source: "firebase"
+  };
+}
+async function requireAuth(req, res) {
+  const caller = await authenticateRequest(req);
+  if (!caller) {
+    res.status(401).json({ error: "UNAUTHORIZED", message: "Valid authentication token is required." });
+    return null;
+  }
+  return caller;
+}
+async function requireAdmin(req, res) {
+  const caller = await requireAuth(req, res);
+  if (!caller) return null;
+  if (!isAuthorizedAdmin(caller)) {
+    res.status(403).json({ error: "FORBIDDEN", message: "Administrator privileges required." });
+    return null;
+  }
+  return caller;
+}
 function checkUserAiAccess(email, feature) {
   if (!email) return { allowed: true, reason: "" };
   try {
@@ -3799,35 +4018,26 @@ var currentFeatureSettings = {
   updatedAt: (/* @__PURE__ */ new Date()).toISOString()
 };
 async function checkAdminAccess(req) {
-  const auth = req.headers.authorization || "";
-  const adminEmail = (req.headers["x-admin-email"] || req.query.adminEmail || req.body?.adminEmail || "").toLowerCase().trim();
-  if (auth.includes("ADMIN_TOKEN")) {
-    return { ok: true, email: adminEmail || "admin@pulsenoteai.in" };
+  const caller = await authenticateRequest(req);
+  if (!caller) {
+    return { ok: false, status: 401 };
   }
-  if (adminEmail && store.isStrictAdminEmail(adminEmail)) {
-    return { ok: true, email: adminEmail };
+  if (!isAuthorizedAdmin(caller)) {
+    return { ok: false, status: 403 };
   }
-  if (auth.startsWith("Bearer ")) {
-    const verifiedUser = await verifyServerFirebaseUser(req);
-    if (verifiedUser && isAuthorizedAdmin(verifiedUser)) {
-      return { ok: true, email: verifiedUser.email };
-    }
-  }
-  return { ok: false };
+  return { ok: true, email: caller.email };
 }
 app.use("/api/admin", async (req, res, next) => {
-  if ((req.path === "/features" || req.path === "/health") && req.method === "GET") {
+  if ((req.path === "/features" || req.path === "/settings") && req.method === "GET") {
     return next();
   }
   const access = await checkAdminAccess(req);
   if (!access.ok) {
-    return res.status(403).json({
-      error: "FORBIDDEN",
-      message: "Admin access restricted to authorized administrators."
+    const status = access.status || 403;
+    return res.status(status).json({
+      error: status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+      message: status === 401 ? "Valid authentication token is required." : "Admin access restricted to authorized administrators."
     });
-  }
-  if (access.email && !req.headers["x-admin-email"]) {
-    req.headers["x-admin-email"] = access.email;
   }
   next();
 });
@@ -3837,7 +4047,9 @@ app.get("/api/admin/features", (_req, res) => {
     features: currentFeatureSettings
   });
 });
-app.get("/api/admin/health", async (_req, res) => {
+app.get("/api/admin/health", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const healthResults = {
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     status: "healthy",
@@ -3876,7 +4088,7 @@ app.get("/api/admin/health", async (_req, res) => {
     configured: Boolean(providerChain[2]?.configured),
     message: providerChain[2]?.configured ? `Configured with model ${providerChain[2].fastModel}` : "OpenRouter API key not configured."
   };
-  const razorpayKey = process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID || RAZORPAY_KEY_ID;
+  const razorpayKey = process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "";
   healthResults.services.razorpay = {
     name: "Razorpay Payment Gateway",
     status: Boolean(razorpayKey) ? "ok" : "degraded",
@@ -3943,7 +4155,9 @@ app.post("/api/admin/features", async (req, res) => {
     features: currentFeatureSettings
   });
 });
-app.get(["/api/admin/audit-logs", "/api/admin/logs"], (_req, res) => {
+app.get(["/api/admin/audit-logs", "/api/admin/logs"], async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const logs = store.getAdminAuditLogs();
     return res.json({ success: true, logs });
@@ -3951,10 +4165,12 @@ app.get(["/api/admin/audit-logs", "/api/admin/logs"], (_req, res) => {
     return res.status(500).json({ success: false, error: err?.message || "Failed to fetch audit logs" });
   }
 });
-app.post("/api/admin/users/:id/ban", (req, res) => {
+app.post("/api/admin/users/:id/ban", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const { id } = req.params;
   const { isBanned, reason = "" } = req.body || {};
-  const adminEmail = req.headers["x-admin-email"] || req.body?.adminEmail || "admin@pulsenoteai.in";
+  const adminEmail = admin.email;
   try {
     const user = store.findUserById(id);
     if (!user) {
@@ -3980,11 +4196,13 @@ app.post("/api/admin/users/:id/ban", (req, res) => {
     return res.status(400).json({ error: err?.message || "Failed to update user ban status" });
   }
 });
-app.post(["/api/admin/users/:id/premium", "/api/admin/users/:id/plan"], (req, res) => {
+app.post(["/api/admin/users/:id/premium", "/api/admin/users/:id/plan"], async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const { id } = req.params;
   const { plan = "free", tier } = req.body || {};
   const targetPlan = tier || plan;
-  const adminEmail = req.headers["x-admin-email"] || req.body?.adminEmail || "admin@pulsenoteai.in";
+  const adminEmail = admin.email;
   try {
     const user = store.findUserById(id);
     if (!user) {
@@ -4016,10 +4234,12 @@ app.post(["/api/admin/users/:id/premium", "/api/admin/users/:id/plan"], (req, re
     return res.status(400).json({ error: err?.message || "Failed to update user subscription" });
   }
 });
-app.post("/api/admin/users/:id/grant", (req, res) => {
+app.post("/api/admin/users/:id/grant", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const { id } = req.params;
   const { amount = 30, unit = "days" } = req.body || {};
-  const adminEmail = req.headers["x-admin-email"] || req.body?.adminEmail || "admin@pulsenoteai.in";
+  const adminEmail = admin.email;
   try {
     const user = store.findUserById(id);
     if (!user) {
@@ -4042,9 +4262,11 @@ app.post("/api/admin/users/:id/grant", (req, res) => {
     return res.status(400).json({ error: err?.message || "Failed to grant manual tenure" });
   }
 });
-app.delete("/api/admin/users/:id", (req, res) => {
+app.delete("/api/admin/users/:id", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const { id } = req.params;
-  const adminEmail = req.headers["x-admin-email"] || req.body?.adminEmail || "admin@pulsenoteai.in";
+  const adminEmail = admin.email;
   try {
     const result = store.deleteUser(id);
     store.logAdminAuditAction({
@@ -4103,15 +4325,13 @@ function getUserState(uid) {
   return userAccountState[uid];
 }
 app.get("/api/referrals/me", async (req, res) => {
-  const user = await verifyServerFirebaseUser(req);
-  const queryEmail = typeof req.query.email === "string" ? req.query.email.trim().toLowerCase() : "";
-  const uid = user?.uid || typeof req.query.userId === "string" && req.query.userId.trim() || (queryEmail ? `email_${queryEmail}` : "");
-  if (!uid) {
+  const user = await authenticateRequest(req);
+  if (!user) {
     return res.status(401).json({ error: "Sign in to get your personal referral link." });
   }
+  const uid = user.uid;
   const acc = getUserState(uid);
-  if (user?.email) acc.email = user.email;
-  else if (queryEmail && !acc.email) acc.email = queryEmail;
+  if (user.email) acc.email = user.email;
   const shareUrl = `https://pulsenoteai.in/?ref=${acc.referralCode}`;
   return res.json({
     success: true,
@@ -4125,13 +4345,12 @@ app.get("/api/referrals/me", async (req, res) => {
   });
 });
 app.post("/api/referrals/redeem", async (req, res) => {
-  const user = await verifyServerFirebaseUser(req);
-  const bodyEmail = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-  const uid = user?.uid || typeof req.body?.userId === "string" && req.body.userId.trim() || (bodyEmail ? `email_${bodyEmail}` : "");
-  const rawCode = typeof req.body?.referralCode === "string" ? req.body.referralCode.trim().toUpperCase() : "";
-  if (!uid) {
+  const user = await authenticateRequest(req);
+  if (!user) {
     return res.status(401).json({ error: "Please sign in to redeem a referral code." });
   }
+  const uid = user.uid;
+  const rawCode = typeof req.body?.referralCode === "string" ? req.body.referralCode.trim().toUpperCase() : "";
   if (!rawCode || rawCode.length < 4) {
     return res.status(400).json({ error: "Valid referral code is required." });
   }
@@ -4511,9 +4730,10 @@ app.post("/api/notes/generate", async (req, res) => {
     });
   } catch (err) {
     console.error("[DeterministicEngine] Error:", err);
-    return res.status(500).json({
-      error: "GENERATION_FAILED",
-      message: err.message || "Documentation generation failed. Please click Retry."
+    const publicErr = formatPublicAiError(err, "Documentation generation failed. Please click Retry.");
+    return res.status(publicErr.status).json({
+      error: publicErr.code,
+      message: publicErr.message
     });
   }
 });
@@ -4566,9 +4786,10 @@ Rules:
     });
   } catch (err) {
     console.error("[ICD-10] Suggestion error:", err);
-    return res.status(500).json({
-      error: "ICD10_FAILED",
-      message: err?.message || "Could not generate ICD-10 suggestions. Please retry."
+    const publicErr = formatPublicAiError(err, "Could not generate ICD-10 suggestions. Please retry.");
+    return res.status(publicErr.status).json({
+      error: publicErr.code === "AI_PROVIDER_UNCONFIGURED" ? publicErr.code : "ICD10_FAILED",
+      message: publicErr.message
     });
   }
 });
@@ -5043,31 +5264,33 @@ ${STUDIO_JSON_CONTRACT}`;
     });
   }
 });
-app.get("/api/documents", (req, res) => {
-  const userId = req.query.userId || req.headers["x-user-id"] || "user_guest";
-  const userEmail = req.query.userEmail || req.headers["x-user-email"] || "";
-  const docs = store.getUserDocuments(userEmail || userId);
+app.get("/api/documents", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  const docs = store.getUserDocuments(caller.email || caller.uid);
   return res.json({ success: true, documents: docs });
 });
-app.get("/api/documents/:id", (req, res) => {
-  const userId = req.query.userId || req.headers["x-user-id"] || "";
-  const userEmail = req.query.userEmail || req.headers["x-user-email"] || "";
+app.get("/api/documents/:id", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
   const doc = store.getDocumentById(req.params.id);
   if (!doc) {
     return res.status(404).json({ error: "DOCUMENT_NOT_FOUND", message: "Document not found" });
   }
-  if (!store.isDocumentOwnedBy(req.params.id, userId, userEmail)) {
+  if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
     return res.status(403).json({ error: "FORBIDDEN", message: "You do not have access to this document." });
   }
   return res.json({ success: true, document: doc });
 });
-app.post("/api/documents", (req, res) => {
-  const { userId = "user_guest", userEmail, title, templateType, rawInput, sections, unverifiedTokens, clinicalNotice, dataRetentionNotice } = req.body;
+app.post("/api/documents", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  const { title, templateType, rawInput, sections, unverifiedTokens, clinicalNotice, dataRetentionNotice } = req.body;
   if (!templateType || !sections) {
     return res.status(400).json({ error: "INVALID_DATA", message: "templateType and sections are required" });
   }
   const doc = store.saveDocument(
-    userId,
+    caller.uid,
     {
       title: title || `${templateType.toUpperCase()} Record`,
       templateType,
@@ -5077,92 +5300,100 @@ app.post("/api/documents", (req, res) => {
       clinicalNotice,
       dataRetentionNotice
     },
-    userEmail
+    caller.email
   );
   return res.json({ success: true, document: doc });
 });
-app.put("/api/documents/:id", (req, res) => {
-  const { userId = "user_guest", userEmail, title, sections, summary, unverifiedTokens } = req.body;
+app.put("/api/documents/:id", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  const { title, sections, summary, unverifiedTokens } = req.body;
   try {
-    if (!store.isDocumentOwnedBy(req.params.id, userId, userEmail)) {
+    if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
       return res.status(403).json({ error: "FORBIDDEN", message: "You do not have access to this document." });
     }
     const updated = store.updateDocument(
-      userId,
+      caller.uid,
       req.params.id,
       { title, sections, summary, unverifiedTokens },
-      userEmail
+      caller.email
     );
     return res.json({ success: true, document: updated });
   } catch (err) {
     return res.status(400).json({ error: "UPDATE_FAILED", message: err?.message || "Failed to update document" });
   }
 });
-app.post("/api/documents/:id/duplicate", (req, res) => {
-  const { userId = "user_guest", userEmail } = req.body;
+app.post("/api/documents/:id/duplicate", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
   try {
-    if (!store.isDocumentOwnedBy(req.params.id, userId, userEmail)) {
+    if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
       return res.status(403).json({ error: "FORBIDDEN", message: "You do not have access to this document." });
     }
-    const duplicated = store.duplicateDocument(userId, req.params.id, userEmail);
+    const duplicated = store.duplicateDocument(caller.uid, req.params.id, caller.email);
     return res.json({ success: true, document: duplicated });
   } catch (err) {
     return res.status(400).json({ error: "DUPLICATION_FAILED", message: err?.message || "Failed to duplicate document" });
   }
 });
-app.delete("/api/documents/:id", (req, res) => {
-  const { userId = "user_guest" } = req.body || {};
-  if (!store.isDocumentOwnedBy(req.params.id, userId, req.body?.userEmail)) {
+app.delete("/api/documents/:id", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
     return res.status(403).json({ error: "FORBIDDEN", message: "You do not have access to this document." });
   }
-  const ok = store.deleteDocument(userId, req.params.id);
+  const ok = store.deleteDocument(caller.uid, req.params.id);
   if (ok) {
     return res.json({ success: true, message: "Document deleted successfully" });
   }
   return res.status(404).json({ error: "DOCUMENT_NOT_FOUND", message: "Document not found or already deleted" });
 });
-app.post("/api/documents/:id/submit-review", (req, res) => {
+app.post("/api/documents/:id/submit-review", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
   try {
-    const { by = "author", note, userId, userEmail } = req.body || {};
-    if (!store.isDocumentOwnedBy(req.params.id, userId || by, userEmail)) {
+    const { note } = req.body || {};
+    if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
       return res.status(403).json({ error: "FORBIDDEN", message: "You do not have access to this document." });
     }
-    const doc = store.submitDocumentForReview(req.params.id, String(by), note ? String(note) : void 0);
+    const doc = store.submitDocumentForReview(req.params.id, caller.email || caller.uid, note ? String(note) : void 0);
     return res.json({ success: true, document: doc });
   } catch (err) {
     return res.status(400).json({ error: "REVIEW_SUBMIT_FAILED", message: err?.message || "Failed to submit for review" });
   }
 });
-app.post("/api/documents/:id/sign-off", (req, res) => {
+app.post("/api/documents/:id/sign-off", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
   try {
-    const { by = "reviewer", note, userId, userEmail } = req.body || {};
-    if (!store.isDocumentOwnedBy(req.params.id, userId || by, userEmail)) {
+    const { note } = req.body || {};
+    if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
       return res.status(403).json({ error: "FORBIDDEN", message: "You do not have access to this document." });
     }
-    const doc = store.signOffDocument(req.params.id, String(by), note ? String(note) : void 0);
+    const doc = store.signOffDocument(req.params.id, caller.email || caller.uid, note ? String(note) : void 0);
     return res.json({ success: true, document: doc });
   } catch (err) {
     return res.status(400).json({ error: "SIGNOFF_FAILED", message: err?.message || "Failed to sign off document" });
   }
 });
-app.post("/api/documents/:id/reopen", (req, res) => {
+app.post("/api/documents/:id/reopen", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
   try {
-    const { by = "author", note, userId, userEmail } = req.body || {};
-    if (!store.isDocumentOwnedBy(req.params.id, userId || by, userEmail)) {
+    const { note } = req.body || {};
+    if (!store.isDocumentOwnedBy(req.params.id, caller.uid, caller.email)) {
       return res.status(403).json({ error: "FORBIDDEN", message: "You do not have access to this document." });
     }
-    const doc = store.reopenDocument(req.params.id, String(by), note ? String(note) : void 0);
+    const doc = store.reopenDocument(req.params.id, caller.email || caller.uid, note ? String(note) : void 0);
     return res.json({ success: true, document: doc });
   } catch (err) {
     return res.status(400).json({ error: "REOPEN_FAILED", message: err?.message || "Failed to reopen document" });
   }
 });
-app.post(["/api/user/delete-account", "/api/user/account/delete"], (req, res) => {
-  const { userId, email } = req.body || {};
-  const identifier = email || userId || req.headers["x-user-email"] || req.headers["x-user-id"];
-  if (!identifier) {
-    return res.status(400).json({ error: "MISSING_IDENTIFIER", message: "User ID or Email is required to delete account." });
-  }
+app.post(["/api/user/delete-account", "/api/user/account/delete"], async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  const identifier = caller.email || caller.uid;
   try {
     const result = store.deleteUserAccountAndData(identifier);
     return res.json({
@@ -5183,19 +5414,37 @@ app.post(["/api/auth/logout", "/api/logout"], (req, res) => {
     message: "Logged out successfully"
   });
 });
-var RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "rzp_live_To8VhLeb57Fbsw";
-var RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || "I4mxqneWvMb027K2n1lYEnPG";
-var RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET || "pulse_webhook_secret_123";
-var razorpayClient = new Razorpay({
-  key_id: RAZORPAY_KEY_ID,
-  key_secret: RAZORPAY_KEY_SECRET
-});
+function getRazorpayKeyId() {
+  return (process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || "").trim();
+}
+function getRazorpayKeySecret() {
+  return (process.env.RAZORPAY_KEY_SECRET || "").trim();
+}
+function getRazorpayWebhookSecret() {
+  return (process.env.RAZORPAY_WEBHOOK_SECRET || "").trim();
+}
+function getRazorpayClient() {
+  const key_id = getRazorpayKeyId();
+  const key_secret = getRazorpayKeySecret();
+  if (!key_id || !key_secret) {
+    throw new Error("RAZORPAY_NOT_CONFIGURED: Set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in your environment.");
+  }
+  return new Razorpay({ key_id, key_secret });
+}
 app.get(["/api/razorpay/config", "/api/razorpay/key"], (_req, res) => {
+  const keyId = getRazorpayKeyId();
+  if (!keyId) {
+    return res.status(503).json({
+      success: false,
+      error: "RAZORPAY_NOT_CONFIGURED",
+      message: "Razorpay Key ID is not configured."
+    });
+  }
   return res.json({
     success: true,
-    keyId: RAZORPAY_KEY_ID,
-    key_id: RAZORPAY_KEY_ID,
-    key: RAZORPAY_KEY_ID
+    keyId,
+    key_id: keyId,
+    key: keyId
   });
 });
 app.post(["/api/create-order", "/api/razorpay/create-order"], async (req, res) => {
@@ -5232,6 +5481,8 @@ app.post(["/api/create-order", "/api/razorpay/create-order"], async (req, res) =
       currency: currency || "INR",
       receipt: receipt || `rcpt_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`
     };
+    const razorpayClient = getRazorpayClient();
+    const keyId = getRazorpayKeyId();
     const order = await razorpayClient.orders.create(options);
     return res.json({
       success: true,
@@ -5240,8 +5491,8 @@ app.post(["/api/create-order", "/api/razorpay/create-order"], async (req, res) =
       amount: order.amount,
       currency: order.currency,
       receipt: order.receipt,
-      key_id: RAZORPAY_KEY_ID,
-      keyId: RAZORPAY_KEY_ID,
+      key_id: keyId,
+      keyId,
       packId,
       plan
     });
@@ -5263,15 +5514,14 @@ function resolveBillingKey(plan, billing) {
 }
 app.post("/api/razorpay/create-subscription", async (req, res) => {
   try {
-    const keyId = process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || RAZORPAY_KEY_ID;
-    const keySecret = process.env.RAZORPAY_KEY_SECRET || RAZORPAY_KEY_SECRET;
+    const keyId = getRazorpayKeyId();
+    const client = getRazorpayClient();
     const planProMonthly = process.env.RAZORPAY_PLAN_PRO_MONTHLY || "";
     const planTeamMonthly = process.env.RAZORPAY_PLAN_TEAM_MONTHLY || "";
     const presetPlanId = req.body?.plan === "team" ? planTeamMonthly : planProMonthly;
     const { plan = "pro", seats = 3, billing = "monthly" } = req.body || {};
     const billingKey = resolveBillingKey(plan, billing);
     const tier = BILLING_MATRIX[billingKey];
-    const client = new Razorpay({ key_id: keyId, key_secret: keySecret });
     let validPlanId = presetPlanId;
     if (validPlanId) {
       try {
@@ -5349,7 +5599,8 @@ app.post("/api/razorpay/create-subscription", async (req, res) => {
 });
 app.post(["/api/verify-payment", "/api/razorpay/verify-payment", "/api/razorpay/verify-subscription"], async (req, res) => {
   try {
-    const keySecret = process.env.RAZORPAY_KEY_SECRET || "He2gokLsxHVTPl1eqEv0bfPu";
+    const keySecret = getRazorpayKeySecret();
+    const razorpayClient = getRazorpayClient();
     const {
       razorpay_payment_id,
       razorpay_order_id,
@@ -5374,15 +5625,15 @@ app.post(["/api/verify-payment", "/api/razorpay/verify-payment", "/api/razorpay/
         message: "Missing required parameters for signature verification."
       });
     }
-    let expectedSignature = crypto3.createHmac("sha256", keySecret).update(`${pId}|${subIdOrOrderId}`).digest("hex");
-    if (expectedSignature !== sig) {
-      const orderFormatSig = crypto3.createHmac("sha256", keySecret).update(`${subIdOrOrderId}|${pId}`).digest("hex");
-      if (orderFormatSig === sig) {
-        expectedSignature = orderFormatSig;
-      }
-    }
-    if (expectedSignature !== sig) {
-      console.error("[Razorpay] Signature mismatch:", { sig, expectedSignature, pId, subIdOrOrderId });
+    const safeEqualHex = (a, b) => {
+      const aBuf = Buffer.from(String(a || "").trim(), "utf8");
+      const bBuf = Buffer.from(String(b || "").trim(), "utf8");
+      return aBuf.length > 0 && aBuf.length === bBuf.length && crypto3.timingSafeEqual(aBuf, bBuf);
+    };
+    const subFormatSig = crypto3.createHmac("sha256", keySecret).update(`${pId}|${subIdOrOrderId}`).digest("hex");
+    const orderFormatSig = crypto3.createHmac("sha256", keySecret).update(`${subIdOrOrderId}|${pId}`).digest("hex");
+    if (!safeEqualHex(subFormatSig, sig) && !safeEqualHex(orderFormatSig, sig)) {
+      console.error("[Razorpay] Signature mismatch for ID:", subIdOrOrderId);
       return res.status(400).json({
         success: false,
         error: "INVALID_SIGNATURE",
@@ -5517,9 +5768,7 @@ app.post(["/api/verify-payment", "/api/razorpay/verify-payment", "/api/razorpay/
 });
 app.get("/api/razorpay/subscription/:id", async (req, res) => {
   try {
-    const keySecret = process.env.RAZORPAY_KEY_SECRET || RAZORPAY_KEY_SECRET;
-    const keyId = process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || RAZORPAY_KEY_ID;
-    const client = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    const client = getRazorpayClient();
     const sub = await client.subscriptions.fetch(req.params.id);
     const status = String(sub?.status || "unknown").toLowerCase();
     const active = ["active", "authenticated", "charged"].includes(status) || Number(sub?.paid_count || 0) > 0;
@@ -5553,8 +5802,9 @@ app.get("/api/razorpay/subscription/:id", async (req, res) => {
 });
 app.post(["/razorpayWebhook", "/api/razorpay/webhook"], (req, res) => {
   const signature = req.headers["x-razorpay-signature"];
-  const payload = JSON.stringify(req.body);
-  if (!RAZORPAY_WEBHOOK_SECRET) {
+  const payload = req.rawBody || JSON.stringify(req.body);
+  const webhookSecret = getRazorpayWebhookSecret();
+  if (!webhookSecret) {
     console.error("[RazorpayWebhook] Rejected: RAZORPAY_WEBHOOK_SECRET is not configured.");
     return res.status(500).json({ status: "error", reason: "webhook_secret_not_configured" });
   }
@@ -5563,7 +5813,7 @@ app.post(["/razorpayWebhook", "/api/razorpay/webhook"], (req, res) => {
     return res.status(400).json({ status: "error", reason: "missing_signature" });
   }
   try {
-    const valid = verifyRazorpayWebhookSignature(payload, signature, RAZORPAY_WEBHOOK_SECRET);
+    const valid = verifyRazorpayWebhookSignature(payload, signature, webhookSecret);
     if (!valid) {
       console.warn("[RazorpayWebhook] Rejected: signature mismatch.");
       return res.status(400).json({ status: "error", reason: "invalid_signature" });
@@ -7463,6 +7713,11 @@ app.post("/api/auth/activate", (req, res) => {
     return res.status(400).json({ error: err.message || "Account activation failed" });
   }
 });
+function sanitizeUserForResponse(user) {
+  if (!user || typeof user !== "object") return user;
+  const { activationToken: _omit, ...rest } = user;
+  return rest;
+}
 app.post("/api/auth/login", (req, res) => {
   try {
     const { email, password } = req.body;
@@ -7473,11 +7728,15 @@ app.post("/api/auth/login", (req, res) => {
     if (store.isStrictAdminEmail(cleanEmail)) {
       const adminUser = store.verifyAdminLogin(cleanEmail, password);
       if (adminUser) {
+        const token2 = createSessionToken(
+          { uid: adminUser.id, email: adminUser.email, role: "admin" },
+          SESSION_SIGNING_SECRET
+        );
         return res.json({
           success: true,
           role: "admin",
-          token: `ADMIN_TOKEN_${adminUser.id}_${Date.now()}`,
-          user: adminUser
+          token: token2,
+          user: sanitizeUserForResponse(adminUser)
         });
       } else {
         return res.status(401).json({ error: "Invalid admin credentials." });
@@ -7495,27 +7754,30 @@ app.post("/api/auth/login", (req, res) => {
         activationToken: user.activationToken
       });
     }
-    if (user.status === "suspended") {
+    if (user.status === "suspended" || user.status === "banned") {
       return res.status(403).json({ error: "Your account is suspended. Please contact admin." });
     }
+    const token = createSessionToken(
+      { uid: user.id, email: user.email, role: user.role },
+      SESSION_SIGNING_SECRET
+    );
     return res.json({
       success: true,
       role: user.role,
-      token: `USER_TOKEN_${user.id}`,
-      user
+      token,
+      user: sanitizeUserForResponse(user)
     });
   } catch (err) {
     return res.status(500).json({ error: err.message || "Login failed" });
   }
 });
-app.post("/api/auth/resolve-profile", (req, res) => {
+app.post("/api/auth/resolve-profile", async (req, res) => {
   try {
-    const { email, name, avatarUrl } = req.body;
-    if (!email) {
-      return res.status(400).json({ error: "Email is required." });
-    }
-    const cleanEmail = email.trim().toLowerCase();
-    const isAdmin = store.isStrictAdminEmail(cleanEmail);
+    const caller = await requireAuth(req, res);
+    if (!caller || !caller.email) return;
+    const { name, avatarUrl } = req.body || {};
+    const cleanEmail = caller.email.trim().toLowerCase();
+    const isAdmin = isAuthorizedAdmin(caller);
     let user = store.findUserByEmail(cleanEmail);
     if (!user) {
       if (isAdmin) {
@@ -7525,12 +7787,13 @@ app.post("/api/auth/resolve-profile", (req, res) => {
           name: name || cleanEmail.split("@")[0] || "User",
           email: cleanEmail,
           mobile: "",
-          password: "firebase_oauth_user",
+          password: crypto3.randomBytes(24).toString("base64url"),
           privacyConsent: true
         });
         user = registered.user;
         user.isActivated = true;
         user.status = "active";
+        user.activationToken = void 0;
       }
     }
     if (!user) {
@@ -7547,31 +7810,33 @@ app.post("/api/auth/resolve-profile", (req, res) => {
       };
     }
     const resolvedUser = {
-      ...user,
+      ...sanitizeUserForResponse(user),
       avatarUrl: avatarUrl || user.avatarUrl || ""
     };
+    const token = createSessionToken(
+      { uid: user.id, email: user.email, role: isAdmin ? "admin" : user.role },
+      SESSION_SIGNING_SECRET
+    );
     return res.json({
       success: true,
       isAdmin,
       isPro: isAdmin || user.subscription?.isPro || false,
       user: resolvedUser,
-      token: isAdmin ? `ADMIN_TOKEN_${user.id}_${Date.now()}` : `USER_TOKEN_${user.id}`
+      token
     });
   } catch (err) {
     return res.status(500).json({ error: err.message || "Failed to resolve user profile" });
   }
 });
-app.get("/api/auth/me", (req, res) => {
-  const userId = req.query.userId || req.headers.authorization?.replace("Bearer ", "");
-  if (!userId) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-  const user = store.findUserById(userId) || store.findUserByEmail(userId);
+app.get("/api/auth/me", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  const user = store.findUserByEmail(caller.email) || store.findUserById(caller.uid);
   if (!user) {
     return res.status(404).json({ error: "User not found" });
   }
   store.checkAndProcessExpirations();
-  return res.json({ user });
+  return res.json({ user: sanitizeUserForResponse(user) });
 });
 app.post("/api/auth/forgot-password/request-otp", (req, res) => {
   try {
@@ -7581,12 +7846,12 @@ app.post("/api/auth/forgot-password/request-otp", (req, res) => {
     }
     const { otp, mobile } = store.createPasswordResetOtp(email, channel);
     const maskedMobile = mobile ? `${mobile.slice(0, 3)}\u2022\u2022\u2022\u2022${mobile.slice(-3)}` : "registered mobile";
+    const allowDevPreview = process.env.NODE_ENV !== "production" && process.env.ALLOW_DEV_OTP_PREVIEW === "true";
     return res.json({
       success: true,
       message: `A 6-digit OTP has been sent via ${channel.toUpperCase()}${channel !== "email" ? ` to ${maskedMobile}` : ""}.`,
       channel,
-      otpPreviewForDev: otp
-      // Preview token for immediate interactive test
+      ...allowDevPreview ? { otpPreviewForDev: otp } : {}
     });
   } catch (err) {
     return res.status(400).json({ error: err.message || "Failed to send OTP" });
@@ -7607,16 +7872,16 @@ app.post("/api/auth/forgot-password/verify-otp", (req, res) => {
     return res.status(400).json({ error: err.message || "OTP verification failed" });
   }
 });
-app.get("/api/user/billing", (req, res) => {
-  const userId = req.query.userId;
-  if (!userId) {
-    return res.status(400).json({ error: "User ID is required" });
-  }
+app.get("/api/user/billing", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  const requestedUserId = typeof req.query.userId === "string" ? req.query.userId.trim() : "";
+  const targetUser = isAuthorizedAdmin(caller) && requestedUserId ? store.findUserById(requestedUserId) : store.findUserByEmail(caller.email) || store.findUserById(caller.uid);
   store.checkAndProcessExpirations();
-  const user = store.findUserById(userId);
-  const payments = store.getUserPayments(userId);
+  const resolvedId = targetUser?.id || caller.uid;
+  const payments = store.getUserPayments(resolvedId);
   return res.json({
-    userSubscription: user?.subscription || {
+    userSubscription: targetUser?.subscription || {
       tier: "free",
       isPro: false,
       startDate: Date.now(),
@@ -7625,7 +7890,15 @@ app.get("/api/user/billing", (req, res) => {
     payments
   });
 });
-app.post("/api/cron/check-expirations", (_req, res) => {
+app.post("/api/cron/check-expirations", async (req, res) => {
+  const cronSecret = process.env.CRON_SECRET || "";
+  const rawCronHeader = req.headers["x-cron-secret"];
+  const providedSecret = typeof rawCronHeader === "string" ? rawCronHeader : "";
+  const validCron = Boolean(cronSecret && providedSecret) && providedSecret.length === cronSecret.length && crypto3.timingSafeEqual(Buffer.from(providedSecret, "utf8"), Buffer.from(cronSecret, "utf8"));
+  if (!validCron) {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+  }
   const result = store.checkAndProcessExpirations();
   return res.json({
     success: true,
@@ -7633,7 +7906,9 @@ app.post("/api/cron/check-expirations", (_req, res) => {
     ...result
   });
 });
-app.get("/api/admin/users", (req, res) => {
+app.get("/api/admin/users", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   store.checkAndProcessExpirations();
   const search = (req.query.search || "").toLowerCase().trim();
   const filter = (req.query.filter || "all").toLowerCase().trim();
@@ -7643,7 +7918,9 @@ app.get("/api/admin/users", (req, res) => {
   const formattedUsers = rawUsers.map((u) => {
     const isPro = !!(u.subscription?.isPro || u.role === "admin");
     const isBanned = u.status === "banned" || u.isBanned === true;
+    const sanitized = sanitizeUserForResponse(u);
     return {
+      ...sanitized,
       _id: u.id,
       id: u.id,
       name: u.name || "User",
@@ -7652,8 +7929,7 @@ app.get("/api/admin/users", (req, res) => {
       isBanned,
       chats: u.dailyPromptCount ? u.dailyPromptCount * 8 + 12 : 14,
       createdAt: u.createdAt ? new Date(u.createdAt).toISOString() : (/* @__PURE__ */ new Date()).toISOString(),
-      premiumUntil: u.subscription?.expiresAt ? new Date(u.subscription.expiresAt).toISOString() : null,
-      ...u
+      premiumUntil: u.subscription?.expiresAt ? new Date(u.subscription.expiresAt).toISOString() : null
     };
   });
   let filtered = formattedUsers;
@@ -7679,7 +7955,9 @@ app.get("/api/admin/users", (req, res) => {
     totalPages: Math.ceil(total / limit) || 1
   });
 });
-app.get("/api/admin/users/export", (req, res) => {
+app.get("/api/admin/users/export", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const search = (req.query.search || "").toLowerCase().trim();
     const rawUsers = store.getAllUsers();
@@ -7704,7 +7982,15 @@ app.get("/api/admin/users/export", (req, res) => {
     }
     const header = "Name,Email,Plan,Chats,Status,Joined Date,Premium Until\n";
     const rows = premiumUsers.map(
-      (u) => `"${u.name}","${u.email}","${u.plan}",${u.chats || 0},"${u.isBanned ? "Banned" : "Active"}","${new Date(u.createdAt).toLocaleDateString()}","${u.premiumUntil ? new Date(u.premiumUntil).toLocaleDateString() : "-"}"`
+      (u) => [
+        escapeCsvCell(u.name),
+        escapeCsvCell(u.email),
+        escapeCsvCell(u.plan),
+        Number(u.chats || 0),
+        escapeCsvCell(u.isBanned ? "Banned" : "Active"),
+        escapeCsvCell(new Date(u.createdAt).toLocaleDateString()),
+        escapeCsvCell(u.premiumUntil ? new Date(u.premiumUntil).toLocaleDateString() : "-")
+      ].join(",")
     ).join("\n");
     const csv = header + rows;
     const dateStr = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
@@ -7715,7 +8001,9 @@ app.get("/api/admin/users/export", (req, res) => {
     return res.status(500).json({ error: err.message || "Failed to export CSV" });
   }
 });
-app.post("/api/admin/users/:userId/ban", (req, res) => {
+app.post("/api/admin/users/:userId/ban", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const { isBanned } = req.body;
@@ -7737,7 +8025,9 @@ app.post("/api/admin/users/:userId/ban", (req, res) => {
     return res.status(500).json({ error: err.message || "Failed to update ban status" });
   }
 });
-app.post("/api/admin/users/:userId/premium", (req, res) => {
+app.post("/api/admin/users/:userId/premium", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const { plan } = req.body;
@@ -7756,7 +8046,9 @@ app.post("/api/admin/users/:userId/premium", (req, res) => {
     return res.status(500).json({ error: err.message || "Failed to update user plan" });
   }
 });
-app.post("/api/admin/users/:userId/status", (req, res) => {
+app.post("/api/admin/users/:userId/status", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const { status, isActivated } = req.body;
@@ -7766,7 +8058,9 @@ app.post("/api/admin/users/:userId/status", (req, res) => {
     return res.status(400).json({ error: err.message });
   }
 });
-app.post("/api/admin/users/:userId/reset-password", (req, res) => {
+app.post("/api/admin/users/:userId/reset-password", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const { newPassword } = req.body;
@@ -7779,7 +8073,9 @@ app.post("/api/admin/users/:userId/reset-password", (req, res) => {
     return res.status(400).json({ error: err.message });
   }
 });
-app.delete("/api/admin/users/:userId", (req, res) => {
+app.delete("/api/admin/users/:userId", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const result = store.deleteUser(userId);
@@ -7792,7 +8088,9 @@ app.delete("/api/admin/users/:userId", (req, res) => {
     return res.status(400).json({ error: err.message || "Failed to delete user." });
   }
 });
-app.post("/api/admin/users/:userId/subscription", (req, res) => {
+app.post("/api/admin/users/:userId/subscription", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId } = req.params;
     const { tier = "pro_monthly", isPro, expiresAt, lifetime } = req.body;
@@ -7811,7 +8109,9 @@ app.post("/api/admin/users/:userId/subscription", (req, res) => {
     return res.status(400).json({ error: err.message || "Failed to update subscription." });
   }
 });
-app.post("/api/admin/grant-premium", (req, res) => {
+app.post("/api/admin/grant-premium", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { userId, amount = 1, unit = "months" } = req.body;
     if (!userId) {
@@ -7830,33 +8130,10 @@ app.post("/api/admin/grant-premium", (req, res) => {
     return res.status(400).json({ error: err.message });
   }
 });
-app.post("/api/admin/grant-premium", (req, res) => {
-  try {
-    const { userId, amount = 1, unit = "months" } = req.body;
-    if (!userId) {
-      return res.status(400).json({ error: "User ID is required" });
-    }
-    if (!["days", "months", "years"].includes(unit)) {
-      return res.status(400).json({ error: "Unit must be days, months, or years" });
-    }
-    const updatedUser = store.grantPremiumAccess(userId, Number(amount), unit);
-    return res.json({
-      success: true,
-      message: `Granted ${amount} ${unit} of Pro access to ${updatedUser.name}`,
-      user: updatedUser
-    });
-  } catch (err) {
-    return res.status(400).json({ error: err.message });
-  }
-});
-function revenueAdminEmail(req) {
-  const fromHeader = req.headers["x-admin-email"];
-  const email = (Array.isArray(fromHeader) ? fromHeader[0] : fromHeader) || req.query.adminEmail || req.body?.adminEmail || "";
-  return String(email || "").toLowerCase().trim();
-}
-function requireRevenueAdmin(req, res) {
-  const email = revenueAdminEmail(req);
-  if (!email || !store.isSubscriptionAdminEmail(email)) {
+async function requireRevenueAdmin(req, res) {
+  const caller = await requireAuth(req, res);
+  if (!caller) return null;
+  if (!caller.email || !store.isSubscriptionAdminEmail(caller.email) || !caller.emailVerified) {
     res.status(403).json({
       success: false,
       error: "FORBIDDEN",
@@ -7864,7 +8141,7 @@ function requireRevenueAdmin(req, res) {
     });
     return null;
   }
-  return email;
+  return caller.email;
 }
 function subscriptionRow(u) {
   const latest = store.getLatestPaymentForUser(u.id);
@@ -7890,8 +8167,8 @@ function subscriptionRow(u) {
     lastPayment: latest ? { amount: latest.amount, currency: latest.currency, date: latest.timestamp, method: latest.paymentMethod, planName: latest.planName } : null
   };
 }
-app.get("/api/admin/subscriptions/users", (req, res) => {
-  if (!requireRevenueAdmin(req, res)) return;
+app.get("/api/admin/subscriptions/users", async (req, res) => {
+  if (!await requireRevenueAdmin(req, res)) return;
   try {
     store.checkAndProcessExpirations?.();
     const search = String(req.query.search || "").toLowerCase().trim();
@@ -7917,8 +8194,8 @@ app.get("/api/admin/subscriptions/users", (req, res) => {
     return res.status(500).json({ success: false, error: err.message || "Failed to load users." });
   }
 });
-app.patch("/api/admin/subscriptions/users/:id/expiry", (req, res) => {
-  const adminEmail = requireRevenueAdmin(req, res);
+app.patch("/api/admin/subscriptions/users/:id/expiry", async (req, res) => {
+  const adminEmail = await requireRevenueAdmin(req, res);
   if (!adminEmail) return;
   try {
     const { expiresAt } = req.body || {};
@@ -7933,8 +8210,8 @@ app.patch("/api/admin/subscriptions/users/:id/expiry", (req, res) => {
     return res.status(400).json({ success: false, error: err.message || "Failed to update expiry." });
   }
 });
-app.post("/api/admin/subscriptions/users/:id/plan", (req, res) => {
-  const adminEmail = requireRevenueAdmin(req, res);
+app.post("/api/admin/subscriptions/users/:id/plan", async (req, res) => {
+  const adminEmail = await requireRevenueAdmin(req, res);
   if (!adminEmail) return;
   try {
     const { action, plan = "pro", billing = "monthly", seats = 1, amount = 0, months = 1, paymentMethod = "ADMIN_MANUAL" } = req.body || {};
@@ -7964,8 +8241,8 @@ app.post("/api/admin/subscriptions/users/:id/plan", (req, res) => {
     return res.status(400).json({ success: false, error: err.message || "Failed to update plan." });
   }
 });
-app.patch("/api/admin/subscriptions/users/:id/ai-flags", (req, res) => {
-  const adminEmail = requireRevenueAdmin(req, res);
+app.patch("/api/admin/subscriptions/users/:id/ai-flags", async (req, res) => {
+  const adminEmail = await requireRevenueAdmin(req, res);
   if (!adminEmail) return;
   try {
     const { aiImageEnabled, aiVideoEnabled } = req.body || {};
@@ -7979,8 +8256,8 @@ app.patch("/api/admin/subscriptions/users/:id/ai-flags", (req, res) => {
     return res.status(400).json({ success: false, error: err.message || "Failed to update AI flags." });
   }
 });
-app.get("/api/admin/subscriptions/analytics", (req, res) => {
-  if (!requireRevenueAdmin(req, res)) return;
+app.get("/api/admin/subscriptions/analytics", async (req, res) => {
+  if (!await requireRevenueAdmin(req, res)) return;
   try {
     const range = String(req.query.range || "monthly").toLowerCase();
     const now = /* @__PURE__ */ new Date();
@@ -8013,7 +8290,7 @@ app.get("/api/admin/subscriptions/analytics", (req, res) => {
   }
 });
 app.get("/api/admin/subscriptions/export.xlsx", async (req, res) => {
-  if (!requireRevenueAdmin(req, res)) return;
+  if (!await requireRevenueAdmin(req, res)) return;
   try {
     const rows = store.getAllUsers().map(subscriptionRow);
     const header = [
@@ -8073,7 +8350,9 @@ app.get("/api/admin/subscriptions/export.xlsx", async (req, res) => {
     return res.status(500).json({ success: false, error: err.message || "Export failed." });
   }
 });
-app.post("/api/admin/change-password", (req, res) => {
+app.post("/api/admin/change-password", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const { currentPassword, newPassword } = req.body;
     if (!currentPassword || !newPassword) {
@@ -8088,12 +8367,16 @@ app.post("/api/admin/change-password", (req, res) => {
     return res.status(400).json({ error: err.message });
   }
 });
-app.get("/api/admin/activity-logs", (req, res) => {
+app.get("/api/admin/activity-logs", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const userId = req.query.userId;
   const logs = userId ? store.getUserActivityLogs(userId) : store.getAllActivityLogs();
   return res.json({ logs });
 });
-app.get("/api/admin/financials", (req, res) => {
+app.get("/api/admin/financials", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   const { timeframe = "monthly", startDate, endDate } = req.query;
   const payments = store.getAllPayments().filter((p) => p.status === "completed");
   const now = /* @__PURE__ */ new Date();
@@ -8138,18 +8421,26 @@ app.get("/api/admin/financials", (req, res) => {
 app.get("/api/admin/settings", (_req, res) => {
   return res.json({ settings: store.getSettings() });
 });
-app.post("/api/admin/settings", (req, res) => {
+app.post("/api/admin/settings", async (req, res) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
   try {
     const updates = req.body;
-    const updated = store.updateSettings(updates, "jayeshofficial@gmail.com");
+    const updated = store.updateSettings(updates, admin.email);
     return res.json({ success: true, settings: updated });
   } catch (err) {
     return res.status(400).json({ error: err.message });
   }
 });
-app.get("/api/system/emails", (req, res) => {
-  const email = req.query.email;
-  const emails = email ? store.getEmailsForUser(email) : store.getAllEmails();
+app.get("/api/system/emails", async (req, res) => {
+  const caller = await requireAuth(req, res);
+  if (!caller) return;
+  if (isAuthorizedAdmin(caller)) {
+    const email = req.query.email;
+    const emails2 = email ? store.getEmailsForUser(email) : store.getAllEmails();
+    return res.json({ emails: emails2 });
+  }
+  const emails = store.getEmailsForUser(caller.email);
   return res.json({ emails });
 });
 app.get("/api/transcribe/ping", (_req, res) => {
@@ -8500,12 +8791,12 @@ async function startServer() {
       "/blog/soap-note-templates-primary-care",
       "/blog/how-to-write-discharge-summary",
       "/blog/clinical-documentation-best-practices",
-      "/#pricing",
-      "/#soap-demo",
-      "/#faq",
-      "/#about",
-      "/#partners",
-      "/#templates"
+      "/templates",
+      "/partners",
+      "/pricing",
+      "/privacy",
+      "/terms",
+      "/refund"
     ];
     const body = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -8520,6 +8811,30 @@ async function startServer() {
 `;
     res.type("application/xml").send(body);
   });
+  const KNOWN_SPA_PATHS = /* @__PURE__ */ new Set([
+    "/",
+    "/app",
+    "/chat",
+    "/blog",
+    "/admin",
+    "/team",
+    "/partners",
+    "/documents",
+    "/my-documents",
+    "/templates",
+    "/pricing",
+    "/privacy",
+    "/terms",
+    "/refund",
+    "/testimonials",
+    "/revenue"
+  ]);
+  const isKnownSpaRoute = (reqPath) => {
+    const clean = reqPath.length > 1 ? reqPath.replace(/\/+$/, "") : reqPath;
+    if (KNOWN_SPA_PATHS.has(clean)) return true;
+    if (clean.startsWith("/blog/") || clean.startsWith("/templates/")) return true;
+    return false;
+  };
   const mountStaticSpa = () => {
     if (fs3.existsSync(distDir)) {
       app.use(express.static(distDir));
@@ -8528,12 +8843,13 @@ async function startServer() {
       if (req.path.startsWith("/api/")) {
         return res.status(404).json({ error: "API route not found" });
       }
+      const statusCode = isKnownSpaRoute(req.path) ? 200 : 404;
       if (fs3.existsSync(distIndexPath)) {
-        return res.sendFile(distIndexPath);
+        return res.status(statusCode).sendFile(distIndexPath);
       }
       const rootIndex = path3.join(__dirname, "index.html");
       if (fs3.existsSync(rootIndex)) {
-        return res.sendFile(rootIndex);
+        return res.status(statusCode).sendFile(rootIndex);
       }
       return res.status(503).send("PulseNote AI frontend build (dist/index.html) not found. Please run npm run build.");
     });

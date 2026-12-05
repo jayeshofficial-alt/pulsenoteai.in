@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { UserProfile, PaymentRecord, UserSubscriptionInfo } from '../types';
+import { getAuthHeaders } from '../lib/firebase';
 import { 
   X, 
   CreditCard, 
@@ -48,7 +49,9 @@ export const ClientBillingModal: React.FC<ClientBillingModalProps> = ({
     if (!currentUser) return;
     setLoading(true);
     try {
-      const res = await fetch(`/api/user/billing?userId=${encodeURIComponent(currentUser.id)}`);
+      const res = await fetch(`/api/user/billing?userId=${encodeURIComponent(currentUser.id)}`, {
+        headers: await getAuthHeaders(),
+      });
       const data = await res.json();
       if (data.payments) {
         setPayments(data.payments);
@@ -63,7 +66,7 @@ export const ClientBillingModal: React.FC<ClientBillingModalProps> = ({
   const handleManualSyncExpiration = async () => {
     setSyncing(true);
     try {
-      await fetch('/api/cron/check-expirations', { method: 'POST' });
+      await fetch('/api/cron/check-expirations', { method: 'POST', headers: await getAuthHeaders() });
       await loadBillingData();
       onRefreshUser();
     } catch (err) {

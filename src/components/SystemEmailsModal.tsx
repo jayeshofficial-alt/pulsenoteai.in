@@ -13,6 +13,7 @@ import {
   Inbox,
   AlertCircle
 } from 'lucide-react';
+import { getAuthHeaders } from '../lib/firebase';
 
 interface SystemEmailsModalProps {
   isOpen: boolean;
@@ -40,10 +41,15 @@ export const SystemEmailsModal: React.FC<SystemEmailsModalProps> = ({
   const loadEmails = async () => {
     setLoading(true);
     try {
+      const headers = await getAuthHeaders();
+      if (!headers.Authorization) {
+        setEmails([]);
+        return;
+      }
       const url = userEmail 
         ? `/api/system/emails?email=${encodeURIComponent(userEmail)}`
         : '/api/system/emails';
-      const res = await fetch(url);
+      const res = await fetch(url, { headers });
       const data = await res.json();
       if (data.emails) {
         setEmails(data.emails);

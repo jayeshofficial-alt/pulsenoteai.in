@@ -484,7 +484,7 @@ export async function generateWithFallback(
     attempts.length > 0 && attempts.every((a) => a.error === 'API key not configured');
   if (allMissingKeys) {
     throw new Error(
-      'No AI provider API key configured. Please set CODECRAFT_API_KEY, ITERACOMPUTE_API_KEY, or OPENROUTER_API_KEY (or VITE_* equivalents) in environment secrets, or add a key in AI Provider Settings.'
+      'AI documentation engine is not configured on this server yet. Add your personal OpenRouter API key in Settings or try again shortly.'
     );
   }
 
@@ -492,7 +492,7 @@ export async function generateWithFallback(
     .map((a) => `${a.providerName} (${a.error || 'failed'})`)
     .join('; ');
   throw new Error(
-    `All 3 AI providers failed (CodeCraft API -> Iteracompute -> OpenRouter). Details: ${summary}`
+    `AI documentation request could not be completed (${summary}). Please retry or check your Settings.`
   );
 }
 

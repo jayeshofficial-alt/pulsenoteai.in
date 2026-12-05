@@ -40,6 +40,7 @@ import {
   IndianRupee,
   MessageSquare
 } from 'lucide-react';
+import { getAuthHeaders } from '../lib/firebase';
 
 interface AdminPanelModalProps {
   isOpen: boolean;
@@ -59,8 +60,8 @@ const ApiKeyManager: React.FC<{ currentUser?: UserProfile | null }> = ({ current
   const fetchKey = async () => {
     setLoading(true);
     try {
-      const email = currentUser?.email || '';
-      const res = await fetch(`/api/openrouter/key?email=${encodeURIComponent(email)}`);
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/openrouter/key', { headers });
       const data = await res.json();
       if (res.ok && data.configured) {
         setApiKey(data.apiKey || '');
@@ -253,12 +254,13 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const loadInitialData = async () => {
     setLoading(true);
     try {
+      const headers = await getAuthHeaders();
       if (activeTab === 'users') {
-        const res = await fetch('/api/admin/users');
+        const res = await fetch('/api/admin/users', { headers });
         const data = await res.json();
         if (data.users) setUsers(data.users);
       } else if (activeTab === 'activity') {
-        const res = await fetch('/api/admin/activity-logs');
+        const res = await fetch('/api/admin/activity-logs', { headers });
         const data = await res.json();
         if (data.logs) setActivityLogs(data.logs);
       } else if (activeTab === 'financials') {
@@ -266,15 +268,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         if (financialsTimeframe === 'custom' && customStartDate && customEndDate) {
           url += `&startDate=${customStartDate}&endDate=${customEndDate}`;
         }
-        const res = await fetch(url);
+        const res = await fetch(url, { headers });
         const data = await res.json();
         setFinancialData(data);
       } else if (activeTab === 'wording') {
-        const res = await fetch('/api/admin/settings');
+        const res = await fetch('/api/admin/settings', { headers });
         const data = await res.json();
         if (data.settings) setSettings(data.settings);
       } else if (activeTab === 'emails') {
-        const res = await fetch('/api/system/emails');
+        const res = await fetch('/api/system/emails', { headers });
         const data = await res.json();
         if (data.emails) setSystemEmails(data.emails);
       }
@@ -290,7 +292,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     try {
       const res = await fetch('/api/admin/grant-premium', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           userId: selectedUserForGrant.id,
           amount: grantAmount,
@@ -313,7 +315,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     try {
       const res = await fetch(`/api/admin/users/${userId}/reset-password`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({ newPassword: newPassForUser }),
       });
       const data = await res.json();
@@ -334,6 +336,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     try {
       const res = await fetch(`/api/admin/users/${userToDelete.id}`, {
         method: 'DELETE',
+        headers: await getAuthHeaders(),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to delete user');
@@ -374,7 +377,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
       const res = await fetch(`/api/admin/users/${selectedUserForSubscription.id}/subscription`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           tier: subOverrideLifetime ? 'admin_grant' : subOverrideTier,
           isPro,
@@ -400,7 +403,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     try {
       const res = await fetch('/api/admin/settings', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify(settings),
       });
       const data = await res.json();
@@ -420,7 +423,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     try {
       const res = await fetch('/api/admin/change-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(),
         body: JSON.stringify({
           currentPassword: currentAdminPass,
           newPassword: newAdminPass,
@@ -1549,7 +1552,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
             <div className="space-y-3">
               <div>
-                <label className="text-xs font-semibold text-slate-300 block mb-1">Current Password (Default: Jayesh@123)</label>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">Current Password</label>
                 <input
                   type="password"
                   required

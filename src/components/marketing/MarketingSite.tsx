@@ -27,7 +27,8 @@ import {
   Users,
   Compass,
   X,
-  Quote
+  Quote,
+  Menu
 } from 'lucide-react';
 import { CEOSection } from '../CEOSection';
 import { UserUsageState, UserProfile } from '../../types';
@@ -37,6 +38,7 @@ interface MarketingSiteProps {
   onLaunchApp: () => void;
   onOpenPricing: () => void;
   onOpenBlog?: (slug?: string | null) => void;
+  onOpenLegal?: (type: 'privacy' | 'terms' | 'refund') => void;
   usageState?: UserUsageState;
   currentUser?: UserProfile | null;
 }
@@ -199,9 +201,11 @@ export const MarketingSite: React.FC<MarketingSiteProps> = ({
   onLaunchApp,
   onOpenPricing,
   onOpenBlog,
+  onOpenLegal,
   usageState: _usageState,
   currentUser: _currentUser,
 }) => {
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   // Audience tabs (For Clinics & For Companies)
   const [audienceTab, setAudienceTab] = useState<'clinics' | 'companies'>('clinics');
   const [activeClinicSample, setActiveClinicSample] = useState(0);
@@ -278,8 +282,13 @@ export const MarketingSite: React.FC<MarketingSiteProps> = ({
           stream: false,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 503 || data?.error === 'AI_PROVIDER_UNCONFIGURED') {
+          throw new Error(
+            'Live AI generation is temporarily unavailable on the public sandbox. Click "Start free" to open the workspace with your own OpenRouter key.'
+          );
+        }
         throw new Error(data.error || `SOAP generation failed (${res.status})`);
       }
       const reply = data.reply || data.text || '';
@@ -541,7 +550,7 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
           </nav>
 
           {/* Header Action CTAs */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             <a
               href={DEMO_LINK}
               target="_blank"
@@ -553,15 +562,57 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
 
             <button
               onClick={onLaunchApp}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-[#4e8cff] to-[#ff5757] hover:opacity-95 text-xs font-semibold text-white shadow-lg shadow-[#4e8cff]/20 transition-all cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-lg bg-gradient-to-r from-[#4e8cff] to-[#ff5757] hover:opacity-95 text-xs font-semibold text-white shadow-lg shadow-[#4e8cff]/20 transition-all cursor-pointer"
             >
               <span>Start free</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen((prev) => !prev)}
+              aria-label="Toggle navigation menu"
+              aria-expanded={mobileNavOpen}
+              className="md:hidden p-2 rounded-lg border border-[#3c4043]/60 bg-[#1e1f20] text-[#c4c7c5] hover:text-white cursor-pointer"
+            >
+              {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
           </div>
 
         </div>
+
+        {/* Mobile Navigation Drawer */}
+        {mobileNavOpen && (
+          <nav className="md:hidden mt-3 pt-3 border-t border-[#3c4043]/40 flex flex-col gap-2 text-sm text-[#c4c7c5]">
+            <a href="#audiences" onClick={() => setMobileNavOpen(false)} className="px-2 py-1.5 rounded-lg hover:bg-[#1e1f20] hover:text-white">Audiences</a>
+            <a href="#soap-demo" onClick={() => setMobileNavOpen(false)} className="px-2 py-1.5 rounded-lg hover:bg-[#1e1f20] hover:text-white">Clinical SOAP Demo</a>
+            <a href="#pricing" onClick={() => setMobileNavOpen(false)} className="px-2 py-1.5 rounded-lg hover:bg-[#1e1f20] hover:text-white">Pricing</a>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileNavOpen(false);
+                onOpenBlog?.(null);
+              }}
+              className="text-left px-2 py-1.5 rounded-lg hover:bg-[#1e1f20] hover:text-white cursor-pointer"
+            >
+              Blog
+            </button>
+            <a href="#faq" onClick={() => setMobileNavOpen(false)} className="px-2 py-1.5 rounded-lg hover:bg-[#1e1f20] hover:text-white">FAQ</a>
+            <a href="#about" onClick={() => setMobileNavOpen(false)} className="px-2 py-1.5 rounded-lg hover:bg-[#1e1f20] hover:text-white">About</a>
+            <a
+              href={DEMO_LINK}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => setMobileNavOpen(false)}
+              className="px-2 py-1.5 rounded-lg text-[#4e8cff] hover:bg-[#1e1f20] font-medium"
+            >
+              Book a demo
+            </a>
+          </nav>
+        )}
       </header>
+
+      <main>
 
       {/* ------------------------------------------------------------- */}
       {/* 2. Hero Section (Requirement 1) */}
@@ -1780,6 +1831,7 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
       {/* 8b. Executive Leadership & CEO Profile Section */}
       {/* ------------------------------------------------------------- */}
       <CEOSection />
+      </main>
 
       {/* ------------------------------------------------------------- */}
       {/* 9. Global Marketing Footer */}
@@ -1843,9 +1895,36 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
               © {new Date().getFullYear()} Pulse Note AI (pulsenoteai.in). All rights reserved.
             </div>
             <div className="flex flex-wrap items-center gap-6">
-              <a href="#privacy" className="hover:text-white transition-colors">Privacy Policy</a>
-              <a href="#terms" className="hover:text-white transition-colors">Terms of Use</a>
-              <a href="#refund" className="hover:text-white transition-colors">Refund Policy</a>
+              <a
+                href="#privacy"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenLegal?.('privacy');
+                }}
+                className="hover:text-white transition-colors cursor-pointer"
+              >
+                Privacy Policy
+              </a>
+              <a
+                href="#terms"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenLegal?.('terms');
+                }}
+                className="hover:text-white transition-colors cursor-pointer"
+              >
+                Terms of Use
+              </a>
+              <a
+                href="#refund"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenLegal?.('refund');
+                }}
+                className="hover:text-white transition-colors cursor-pointer"
+              >
+                Refund Policy
+              </a>
               <a href="#about" className="hover:text-white transition-colors">Security</a>
               <a href="mailto:contact@pulsenoteai.in" className="hover:text-white transition-colors">Contact</a>
             </div>

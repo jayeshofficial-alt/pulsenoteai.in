@@ -8,6 +8,8 @@ interface SettingsModalProps {
   onClose: () => void;
   currentUser?: UserProfile | null;
   usageState?: UserUsageState;
+  notesUsedThisMonth?: number;
+  monthlyFreeAllowance?: number;
   onOpenPricing?: () => void;
   onOpenApiKey?: () => void;
 }
@@ -17,6 +19,8 @@ export function SettingsModal({
   onClose,
   currentUser,
   usageState,
+  notesUsedThisMonth,
+  monthlyFreeAllowance = 5,
   onOpenPricing,
   onOpenApiKey,
 }: SettingsModalProps) {
@@ -29,8 +33,9 @@ export function SettingsModal({
   if (!isOpen) return null;
 
   const isPro = usageState?.isPro || false;
-  const dailyUsed = usageState?.dailyPromptCount || 0;
-  const dailyRemaining = Math.max(0, 3 - dailyUsed);
+  const usedThisMonth = typeof notesUsedThisMonth === 'number' ? notesUsedThisMonth : (usageState?.dailyPromptCount || 0);
+  const allowance = Math.max(1, monthlyFreeAllowance);
+  const monthlyRemaining = Math.max(0, allowance - usedThisMonth);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
@@ -83,16 +88,16 @@ export function SettingsModal({
           <h4 className="text-xs font-bold text-[#9aa0a6] uppercase tracking-wider">Usage</h4>
           <div className="p-3 rounded-xl bg-[#131314] border border-[#3c4043]/50 space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-[#c4c7c5]">Free transformations today</span>
-              <span className={`font-mono font-bold ${isPro ? 'text-emerald-300' : dailyRemaining === 0 ? 'text-rose-300' : 'text-white'}`}>
-                {isPro ? 'Unlimited' : `${dailyRemaining} of 3 left`}
+              <span className="text-[#c4c7c5]">Free notes this month</span>
+              <span className={`font-mono font-bold ${isPro ? 'text-emerald-300' : monthlyRemaining === 0 ? 'text-rose-300' : 'text-white'}`}>
+                {isPro ? 'Unlimited' : `${monthlyRemaining} of ${allowance} left`}
               </span>
             </div>
             {!isPro && (
               <div className="w-full h-1.5 rounded-full bg-[#3c4043] overflow-hidden">
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-[#4e8cff] to-[#8b5cf6] transition-all"
-                  style={{ width: `${Math.min(100, (dailyUsed / 3) * 100)}%` }}
+                  style={{ width: `${Math.min(100, (usedThisMonth / allowance) * 100)}%` }}
                 />
               </div>
             )}

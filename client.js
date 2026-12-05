@@ -2,6 +2,26 @@
 // Client-side rendering utility for chat messages matching server response schema:
 // { type: "text", text: string } or { type: "image", text: string, imageUrl: string } or { type: "video", text: string, videoUrl: string, file: string }
 
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function isSafeMediaUrl(url) {
+  if (!url || typeof url !== "string") return false;
+  const trimmed = url.trim();
+  return (
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("data:image/") ||
+    trimmed.startsWith("/")
+  );
+}
+
 export function renderMessage(data) {
   const chatContainer = document.getElementById("chat");
   if (!chatContainer) {
@@ -11,12 +31,27 @@ export function renderMessage(data) {
 
   const div = document.createElement("div");
   div.className = "bot-message";
-  div.innerHTML = `<p>${data.text || ""}</p>`;
-  if (data.type === "image" && data.imageUrl) {
-    div.innerHTML += `<img src="${data.imageUrl}" alt="Generated image" style="max-width:100%;border-radius:8px;margin-top:8px;display:block">`;
-  } else if (data.type === "video" && (data.videoUrl || data.file || data.imageUrl)) {
+  const p = document.createElement("p");
+  p.textContent = data.text || "";
+  div.appendChild(p);
+
+  if (data.type === "image" && isSafeMediaUrl(data.imageUrl)) {
+    const img = document.createElement("img");
+    img.src = data.imageUrl;
+    img.alt = "Generated image";
+    img.style.cssText = "max-width:100%;border-radius:8px;margin-top:8px;display:block";
+    div.appendChild(img);
+  } else if (data.type === "video") {
     const videoSrc = data.videoUrl || data.file || data.imageUrl;
-    div.innerHTML += `<video controls autoplay loop src="${videoSrc}" style="max-width:100%;border-radius:8px;margin-top:8px;display:block"></video>`;
+    if (isSafeMediaUrl(videoSrc)) {
+      const video = document.createElement("video");
+      video.controls = true;
+      video.autoplay = true;
+      video.loop = true;
+      video.src = videoSrc;
+      video.style.cssText = "max-width:100%;border-radius:8px;margin-top:8px;display:block";
+      div.appendChild(video);
+    }
   }
   chatContainer.appendChild(div);
 }

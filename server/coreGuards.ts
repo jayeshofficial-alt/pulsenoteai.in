@@ -203,3 +203,176 @@ export function extractClientIp(headers: Record<string, string | string[] | unde
   }
   return (fallbackIp || 'unknown_ip').replace(/^::ffff:/, '');
 }
+
+export interface SessionTokenPayload {
+  uid: string;
+  email: string;
+  role: 'admin' | 'user' | 'client';
+  exp: number;
+}
+
+/**
+ * Signs a compact HMAC-SHA256 session token (`base64url(payload).base64url(sig)`).
+ */
+export function createSessionToken(
+  payload: Omit<SessionTokenPayload, 'exp'>,
+  secret: string,
+  ttlMs: number = 24 * 60 * 60 * 1000
+): string {
+  if (!secret) {
+    throw new Error('Session signing secret is required.');
+  }
+  const fullPayload: SessionTokenPayload = {
+    uid: payload.uid,
+    email: payload.email.toLowerCase().trim(),
+    role: payload.role,
+    exp: Date.now() + ttlMs,
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+/**
+ * Verifies an HMAC-SHA256 session token using timing-safe comparison and checks expiry.
+ */
+export function verifySessionToken(
+  token: string | undefined | null,
+  secret: string
+): SessionTokenPayload | null {
+  if (!token || !secret || typeof token !== 'string') return null;
+  const parts = token.trim().split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionTokenPayload;
+    if (!parsed?.uid || !parsed?.email || typeof parsed.exp !== 'number') {
+      return null;
+    }
+    if (Date.now() > parsed.exp) {
+      return null;
+    }
+    return {
+      uid: String(parsed.uid),
+      email: String(parsed.email).toLowerCase().trim(),
+      role: parsed.role === 'admin' ? 'admin' : parsed.role === 'client' ? 'client' : 'user',
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isPrivateOrLoopbackIpv4(ip: string): boolean {
+  const parts = ip.split('.').map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return false;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+/**
+ * Validates a remote URL against SSRF risks (blocks non-HTTPS by default, credentials,
+ * localhost, internal hostnames, and private/loopback/metadata IP ranges).
+ */
+export function validateSafeRemoteUrl(
+  rawUrl: string,
+  allowedProtocols: string[] = ['https:']
+): URL | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+
+  if (!allowedProtocols.includes(parsed.protocol)) return null;
+  if (parsed.username || parsed.password) return null;
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return null;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    return null;
+  }
+
+  if (isPrivateOrLoopbackIpv4(host)) return null;
+
+  // Block IPv6 loopback, unspecified, link-local, ULA, and IPv4-mapped private addresses
+  if (host.includes(':')) {
+    if (
+      host === '::' ||
+      host === '::1' ||
+      host.startsWith('fe80:') ||
+      host.startsWith('fc') ||
+      host.startsWith('fd')
+    ) {
+      return null;
+    }
+    const v4MappedDotted = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (v4MappedDotted && isPrivateOrLoopbackIpv4(v4MappedDotted[1])) {
+      return null;
+    }
+    const v4MappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (v4MappedHex) {
+      const hi = parseInt(v4MappedHex[1], 16);
+      const lo = parseInt(v4MappedHex[2], 16);
+      const ip4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      if (isPrivateOrLoopbackIpv4(ip4)) {
+        return null;
+      }
+    }
+  }
+
+  return parsed;
+}
+
+/**
+ * Escapes HTML special characters to prevent XSS in raw HTML templates.
+ */
+export function escapeHtml(input: string): string {
+  return String(input || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Escapes CSV cell values and neutralizes spreadsheet formula prefixes (=, +, -, @, tab, CR).
+ */
+export function escapeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Escapes RegExp metacharacters in untrusted search strings.
+ */
+export function escapeRegex(value: string): string {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}

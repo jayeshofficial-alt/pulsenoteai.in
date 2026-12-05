@@ -61,6 +61,38 @@ export function isRevenueAdmin(email?: string | null): boolean {
   return REVENUE_ADMIN_EMAILS.includes(email.toLowerCase().trim());
 }
 
+/**
+ * Returns request headers including a verified Firebase ID token (preferred) or
+ * server-issued HMAC session token from localStorage.
+ */
+export async function getAuthHeaders(
+  extra: Record<string, string> = {}
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...extra,
+  };
+  let token = '';
+  try {
+    if (auth.currentUser) {
+      token = await auth.currentUser.getIdToken();
+    }
+  } catch {
+    // ignore Firebase token errors and fall back to stored session token
+  }
+  if (!token && typeof window !== 'undefined') {
+    try {
+      token = localStorage.getItem('pulsenote_auth_token') || '';
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 // -------------------------------------------------------------
 // Authentication
 // -------------------------------------------------------------

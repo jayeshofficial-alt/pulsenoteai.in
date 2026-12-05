@@ -10,6 +10,12 @@ import {
   validateAndNormalizeSoapNote,
   isGeminiFeatureEnabledForUser,
   extractClientIp,
+  createSessionToken,
+  verifySessionToken,
+  validateSafeRemoteUrl,
+  escapeHtml,
+  escapeCsvCell,
+  escapeRegex,
 } from '../server/coreGuards.js';
 
 test('Free-tier note limit allows 5 notes and blocks 6th with HTTP 403 NOTE_LIMIT_REACHED', () => {
@@ -128,4 +134,56 @@ test('extractClientIp parses x-forwarded-for safely', () => {
     '203.0.113.10'
   );
   assert.equal(extractClientIp({}, '::ffff:198.51.100.7'), '198.51.100.7');
+});
+
+test('Session token signing and verification reject tampering, expiry, and wrong secret', () => {
+  const secret = 'test_session_secret_0123456789';
+  const token = createSessionToken(
+    { uid: 'usr_123', email: 'Doctor@Clinic.org', role: 'user' },
+    secret,
+    60_000
+  );
+
+  const verified = verifySessionToken(token, secret);
+  assert.ok(verified);
+  assert.equal(verified.uid, 'usr_123');
+  assert.equal(verified.email, 'doctor@clinic.org');
+  assert.equal(verified.role, 'user');
+
+  // Tampered payload or signature
+  const [payloadPart, sigPart] = token.split('.');
+  assert.equal(verifySessionToken(`${payloadPart}x.${sigPart}`, secret), null);
+  assert.equal(verifySessionToken(token, 'wrong_secret'), null);
+
+  // Expired token
+  const expired = createSessionToken(
+    { uid: 'usr_123', email: 'doctor@clinic.org', role: 'user' },
+    secret,
+    -1000
+  );
+  assert.equal(verifySessionToken(expired, secret), null);
+});
+
+test('validateSafeRemoteUrl blocks SSRF targets and allows public HTTPS URLs', () => {
+  assert.ok(validateSafeRemoteUrl('https://cdn.example.com/video.mp4'));
+  assert.equal(validateSafeRemoteUrl('http://cdn.example.com/video.mp4'), null);
+  assert.equal(validateSafeRemoteUrl('https://localhost:3000/secret'), null);
+  assert.equal(validateSafeRemoteUrl('https://127.0.0.1/admin'), null);
+  assert.equal(validateSafeRemoteUrl('https://169.254.169.254/latest/meta-data/'), null);
+  assert.equal(validateSafeRemoteUrl('https://10.0.0.5/internal'), null);
+  assert.equal(validateSafeRemoteUrl('https://192.168.1.1/router'), null);
+  assert.equal(validateSafeRemoteUrl('https://[::1]/admin'), null);
+  assert.equal(validateSafeRemoteUrl('https://[::ffff:127.0.0.1]/admin'), null);
+  assert.equal(validateSafeRemoteUrl('https://user:pass@cdn.example.com/v.mp4'), null);
+});
+
+test('escapeHtml, escapeCsvCell, and escapeRegex sanitize untrusted inputs', () => {
+  assert.equal(
+    escapeHtml('<img src=x onerror="alert(1)">'),
+    '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;'
+  );
+  assert.equal(escapeCsvCell('=CMD("calc")'), `"'=CMD(""calc"")"`);
+  assert.equal(escapeCsvCell('+1+1'), `"'+1+1"`);
+  assert.equal(escapeCsvCell('normal "name"'), '"normal ""name"""');
+  assert.equal(escapeRegex('a+b*(c)?'), 'a\\+b\\*\\(c\\)\\?');
 });

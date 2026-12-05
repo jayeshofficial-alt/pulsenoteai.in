@@ -5,7 +5,7 @@ import { TESTIMONIALS, hasRealTestimonials } from '../data/testimonials';
 export const DEMO_BOOKING_URL = 'https://calendar.google.com/calendar/appointments/schedules/pulsenoteai-demo';
 
 interface LegalTrustModalProps {
-  type: 'privacy' | 'terms' | 'testimonials' | 'demo' | null;
+  type: 'privacy' | 'terms' | 'refund' | 'testimonials' | 'demo' | null;
   onClose: () => void;
 }
 
@@ -20,11 +20,13 @@ export function LegalTrustModal({ type, onClose }: LegalTrustModalProps) {
           <div className="flex items-center gap-2.5">
             {type === 'privacy' && <Shield className="text-[#10b981]" size={22} />}
             {type === 'terms' && <FileText className="text-[#4e8cff]" size={22} />}
+            {type === 'refund' && <FileText className="text-amber-400" size={22} />}
             {type === 'testimonials' && <Star className="text-amber-400" size={22} />}
             {type === 'demo' && <Calendar className="text-purple-400" size={22} />}
             <h2 className="text-lg font-bold text-white capitalize">
               {type === 'privacy' && 'Privacy Policy'}
               {type === 'terms' && 'Terms of Service'}
+              {type === 'refund' && 'Refund & Cancellation Policy'}
               {type === 'testimonials' && 'Customer Testimonials & Case Studies'}
               {type === 'demo' && 'Book a Live Enterprise Demo'}
             </h2>
@@ -120,6 +122,35 @@ export function LegalTrustModal({ type, onClose }: LegalTrustModalProps) {
               <p>
                 For legal or enterprise licensing inquiries, write to{' '}
                 <span className="font-mono text-white">contact@pulsenoteai.in</span>.
+              </p>
+            </section>
+          </div>
+        )}
+
+        {type === 'refund' && (
+          <div className="space-y-4 text-xs text-[#c4c7c5] leading-relaxed">
+            <section className="space-y-1">
+              <h3 className="font-semibold text-white text-sm">1. Cancel Anytime</h3>
+              <p>
+                Monthly Pro and Clinic / Team subscriptions can be cancelled at any time from your Billing settings. Your paid features remain active until the end of your current billing period with zero cancellation penalties.
+              </p>
+            </section>
+
+            <section className="space-y-1">
+              <h3 className="font-semibold text-white text-sm">2. Refund Eligibility</h3>
+              <p>
+                If you were charged in error, experienced a duplicate payment, or encountered a verified service outage within 7 days of an initial annual or monthly upgrade, contact us for a full refund review.
+              </p>
+            </section>
+
+            <section className="space-y-1">
+              <h3 className="font-semibold text-white text-sm">3. How to Request a Refund</h3>
+              <p>
+                Email your Razorpay payment ID and registered email address to{' '}
+                <a href="mailto:contact@pulsenoteai.in" className="text-[#4e8cff] underline font-mono">
+                  contact@pulsenoteai.in
+                </a>
+                . Approved refunds are processed back to your original payment method within 5–7 business days.
               </p>
             </section>
           </div>

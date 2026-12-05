@@ -17,7 +17,7 @@ import {
   Square,
   Check,
 } from 'lucide-react';
-import { isRevenueAdmin } from '../lib/firebase';
+import { isRevenueAdmin, getAuthHeaders } from '../lib/firebase';
 import type { UserProfile } from '../types';
 
 interface RevenueAdminDashboardProps {
@@ -100,7 +100,7 @@ export function RevenueAdminDashboard({ currentUser, onBack, onShowToast }: Reve
   const [saving, setSaving] = useState(false);
 
   const headers = useCallback(
-    () => ({ 'Content-Type': 'application/json', 'x-admin-email': adminEmail }),
+    () => getAuthHeaders({ 'x-admin-email': adminEmail }),
     [adminEmail]
   );
 
@@ -114,7 +114,7 @@ export function RevenueAdminDashboard({ currentUser, onBack, onShowToast }: Reve
         page: String(page),
         limit: '10',
       });
-      const res = await fetch(`/api/admin/subscriptions/users?${q.toString()}`, { headers: headers() });
+      const res = await fetch(`/api/admin/subscriptions/users?${q.toString()}`, { headers: await headers() });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || data.message || 'Failed to load users.');
       setUsers(data.users || []);
@@ -135,7 +135,7 @@ export function RevenueAdminDashboard({ currentUser, onBack, onShowToast }: Reve
         q.set('from', from);
         q.set('to', to);
       }
-      const res = await fetch(`/api/admin/subscriptions/analytics?${q.toString()}`, { headers: headers() });
+      const res = await fetch(`/api/admin/subscriptions/analytics?${q.toString()}`, { headers: await headers() });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || 'Failed to load analytics.');
       setAnalytics(data);
@@ -152,7 +152,7 @@ export function RevenueAdminDashboard({ currentUser, onBack, onShowToast }: Reve
   }, [loadAnalytics]);
 
   const mutate = async (url: string, method: string, body?: any) => {
-    const res = await fetch(url, { method, headers: headers(), body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(url, { method, headers: await headers(), body: body ? JSON.stringify(body) : undefined });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {
       throw new Error(data.error || data.message || 'Request failed.');
@@ -226,7 +226,7 @@ export function RevenueAdminDashboard({ currentUser, onBack, onShowToast }: Reve
   const handleExport = async () => {
     try {
       onShowToast?.('info', 'Preparing Excel export…');
-      const res = await fetch('/api/admin/subscriptions/export.xlsx', { headers: { 'x-admin-email': adminEmail } });
+      const res = await fetch('/api/admin/subscriptions/export.xlsx', { headers: await headers() });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error((data as any).error || 'Export failed.');
