@@ -57,6 +57,8 @@ var STRICT_ADMIN_EMAILS = [
   "jayeshofficial@gmail.com",
   "contact@pulsenoteai.in"
 ];
+var ADMIN_PASSWORD_SYNC_VERSION = "2026-12-11-admin-sync-v1";
+var CONFIGURED_ADMIN_PASSWORD_HASH = "pbkdf2_v2:100000:00c2433b84e7ab2a3d10a414b3b12ab3:07ccedcaf2cc3d435b1654fb8f27340cd77f4328ad1e063c8dffe8f5017373179483e1248fdef8cefc477d95d9cc10e9fdbf61e722e8f5d6740eab194888ea82";
 var Store = class {
   constructor() {
     this.ensureDataDir();
@@ -73,74 +75,54 @@ var Store = class {
     }
   }
   ensureAdminAccounts(db) {
-    const bootstrapSecret = process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim() || crypto.randomBytes(24).toString("base64url");
-    const defaultPassHash = hashPassword(bootstrapSecret);
-    let admin1 = db.users.find((u) => u.email.toLowerCase() === "jayeshofficial@gmail.com");
-    if (!admin1) {
-      admin1 = {
-        id: "admin_root_jayesh",
-        name: "Jayesh (Super Admin)",
-        email: "jayeshofficial@gmail.com",
-        mobile: SUPERADMIN_MOBILE,
-        role: "admin",
-        status: "active",
-        isActivated: true,
-        privacyConsent: true,
-        consentTimestamp: (/* @__PURE__ */ new Date()).toISOString(),
-        subscription: {
-          tier: "admin_grant",
-          isPro: true,
-          startDate: Date.now(),
-          expiresAt: null,
-          grantedByAdmin: true
-        },
-        dailyPromptCount: 0,
-        lastPromptDate: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
-        createdAt: Date.now()
-      };
-      db.users.unshift(admin1);
-    } else {
-      admin1.role = "admin";
-      admin1.status = "active";
-      admin1.isActivated = true;
-      admin1.mobile = SUPERADMIN_MOBILE;
+    if (!db.userPasswords) {
+      db.userPasswords = {};
     }
-    if (!db.userPasswords[admin1.id]) {
-      db.userPasswords[admin1.id] = defaultPassHash;
+    const forceSync = db.adminPasswordSyncVersion !== ADMIN_PASSWORD_SYNC_VERSION;
+    const targetPassHash = CONFIGURED_ADMIN_PASSWORD_HASH;
+    if (forceSync || !db.adminPasswordHash) {
+      db.adminPasswordHash = targetPassHash;
     }
-    let admin2 = db.users.find((u) => u.email.toLowerCase() === "contact@pulsenoteai.in");
-    if (!admin2) {
-      admin2 = {
-        id: "admin_root_contact",
-        name: "PulseNote Admin",
-        email: "contact@pulsenoteai.in",
-        mobile: SUPERADMIN_MOBILE,
-        role: "admin",
-        status: "active",
-        isActivated: true,
-        privacyConsent: true,
-        consentTimestamp: (/* @__PURE__ */ new Date()).toISOString(),
-        subscription: {
-          tier: "admin_grant",
-          isPro: true,
-          startDate: Date.now(),
-          expiresAt: null,
-          grantedByAdmin: true
-        },
-        dailyPromptCount: 0,
-        lastPromptDate: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
-        createdAt: Date.now()
-      };
-      db.users.unshift(admin2);
-    } else {
-      admin2.role = "admin";
-      admin2.status = "active";
-      admin2.isActivated = true;
-      admin2.mobile = SUPERADMIN_MOBILE;
+    const adminSpecs = [
+      { id: "admin_root_jayesh", name: "Jayesh (Super Admin)", email: "jayeshofficial@gmail.com" },
+      { id: "admin_root_contact", name: "PulseNote Admin", email: "contact@pulsenoteai.in" }
+    ];
+    for (const spec of adminSpecs) {
+      let adminUser = db.users.find((u) => u.email.toLowerCase() === spec.email);
+      if (!adminUser) {
+        adminUser = {
+          id: spec.id,
+          name: spec.name,
+          email: spec.email,
+          mobile: SUPERADMIN_MOBILE,
+          role: "admin",
+          status: "active",
+          isActivated: true,
+          privacyConsent: true,
+          consentTimestamp: (/* @__PURE__ */ new Date()).toISOString(),
+          subscription: {
+            tier: "admin_grant",
+            isPro: true,
+            startDate: Date.now(),
+            expiresAt: null,
+            grantedByAdmin: true
+          },
+          dailyPromptCount: 0,
+          lastPromptDate: (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+          createdAt: Date.now()
+        };
+        db.users.unshift(adminUser);
+      } else {
+        adminUser.role = "admin";
+        adminUser.status = "active";
+        adminUser.isActivated = true;
+        adminUser.mobile = SUPERADMIN_MOBILE;
+      }
+      if (forceSync || !db.userPasswords[adminUser.id]) {
+        db.userPasswords[adminUser.id] = db.adminPasswordHash || targetPassHash;
+      }
     }
-    if (!db.userPasswords[admin2.id]) {
-      db.userPasswords[admin2.id] = defaultPassHash;
-    }
+    db.adminPasswordSyncVersion = ADMIN_PASSWORD_SYNC_VERSION;
     const seenUserIds = /* @__PURE__ */ new Set();
     const seenUserEmails = /* @__PURE__ */ new Set();
     db.users = db.users.filter((u) => {
@@ -168,9 +150,7 @@ var Store = class {
     }
     const adminId = "admin_root_jayesh";
     const adminEmail = "jayeshofficial@gmail.com";
-    const adminPassHash = hashPassword(
-      process.env.ADMIN_BOOTSTRAP_PASSWORD?.trim() || crypto.randomBytes(24).toString("base64url")
-    );
+    const adminPassHash = CONFIGURED_ADMIN_PASSWORD_HASH;
     const sampleClientId = "user_sample_doctor";
     const sampleClientPass = hashPassword(crypto.randomBytes(24).toString("base64url"));
     const now = Date.now();
@@ -311,6 +291,7 @@ var Store = class {
     const initialDb = {
       adminEmail,
       adminPasswordHash: adminPassHash,
+      adminPasswordSyncVersion: ADMIN_PASSWORD_SYNC_VERSION,
       users: initialUsers,
       userPasswords: {
         [adminId]: adminPassHash,
@@ -323,6 +304,7 @@ var Store = class {
       emails: initialEmails,
       settings: DEFAULT_SETTINGS
     };
+    this.ensureAdminAccounts(initialDb);
     this.saveDatabase(initialDb);
     return initialDb;
   }
@@ -429,10 +411,13 @@ To restore unlimited prompt processing, priority rendering, and all industry mod
     return verifyPassword(password, this.db.adminPasswordHash);
   }
   updateAdminPassword(newPassword) {
-    this.db.adminPasswordHash = hashPassword(newPassword);
-    const adminUser = this.db.users.find((u) => u.email === this.db.adminEmail);
-    if (adminUser) {
-      this.db.userPasswords[adminUser.id] = this.db.adminPasswordHash;
+    const newHash = hashPassword(newPassword);
+    this.db.adminPasswordHash = newHash;
+    this.db.adminPasswordSyncVersion = ADMIN_PASSWORD_SYNC_VERSION;
+    for (const u of this.db.users) {
+      if (this.isStrictAdminEmail(u.email)) {
+        this.db.userPasswords[u.id] = newHash;
+      }
     }
     this.saveDatabase();
     return true;
