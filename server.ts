@@ -6795,6 +6795,7 @@ async function startServer() {
     '/',
     '/app',
     '/chat',
+    '/login',
     '/blog',
     '/admin',
     '/team',

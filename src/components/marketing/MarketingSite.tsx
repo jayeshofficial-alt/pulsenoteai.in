@@ -28,7 +28,8 @@ import {
   Compass,
   X,
   Quote,
-  Menu
+  Menu,
+  LogIn
 } from 'lucide-react';
 import { CEOSection } from '../CEOSection';
 import { UserUsageState, UserProfile } from '../../types';
@@ -39,6 +40,7 @@ interface MarketingSiteProps {
   onOpenPricing: () => void;
   onOpenBlog?: (slug?: string | null) => void;
   onOpenLegal?: (type: 'privacy' | 'terms' | 'refund') => void;
+  onOpenAuth?: () => void;
   usageState?: UserUsageState;
   currentUser?: UserProfile | null;
 }
@@ -202,8 +204,9 @@ export const MarketingSite: React.FC<MarketingSiteProps> = ({
   onOpenPricing,
   onOpenBlog,
   onOpenLegal,
+  onOpenAuth,
   usageState: _usageState,
-  currentUser: _currentUser,
+  currentUser,
 }) => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   // Audience tabs (For Clinics & For Companies)
@@ -560,6 +563,18 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
               <span>Book a demo</span>
             </a>
 
+            {onOpenAuth && (
+              <button
+                type="button"
+                onClick={currentUser ? onLaunchApp : onOpenAuth}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#3c4043] bg-[#1e1f20] hover:bg-[#2d2e30] text-xs font-medium text-white transition-colors cursor-pointer"
+                title={currentUser ? `Signed in as ${currentUser.email}` : 'Sign in with Google or Admin Email'}
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#4e8cff]" />
+                <span>{currentUser ? (currentUser.role === 'admin' ? 'Admin' : 'Account') : 'Sign In'}</span>
+              </button>
+            )}
+
             <button
               onClick={onLaunchApp}
               className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-lg bg-gradient-to-r from-[#4e8cff] to-[#ff5757] hover:opacity-95 text-xs font-semibold text-white shadow-lg shadow-[#4e8cff]/20 transition-all cursor-pointer"
@@ -608,6 +623,19 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
             >
               Book a demo
             </a>
+            {onOpenAuth && !currentUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  onOpenAuth();
+                }}
+                className="text-left px-2 py-1.5 rounded-lg text-emerald-400 hover:bg-[#1e1f20] font-medium cursor-pointer flex items-center gap-2"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>Sign In / Admin Login</span>
+              </button>
+            )}
           </nav>
         )}
       </header>

@@ -12,6 +12,8 @@ import {
   UserPlus,
   UserX,
   X,
+  LogIn,
+  Sliders,
 } from 'lucide-react';
 import { FeatureSettingsDoc } from '../types';
 import { updateFeatureSettings, isPulseNoteAdmin, ADMIN_EMAILS } from '../lib/firebase';
@@ -20,6 +22,8 @@ interface AdminPageProps {
   currentUser: { email?: string | null; emailVerified?: boolean } | null;
   features: FeatureSettingsDoc;
   onBack: () => void;
+  onOpenAuth?: () => void;
+  onOpenAdminPanel?: () => void;
   onShowToast?: (type: 'success' | 'error' | 'info', message: string) => void;
 }
 
@@ -27,6 +31,8 @@ export function AdminPage({
   currentUser,
   features,
   onBack,
+  onOpenAuth,
+  onOpenAdminPanel,
   onShowToast,
 }: AdminPageProps) {
   const [isUpdating, setIsUpdating] = useState(false);
@@ -142,13 +148,24 @@ export function AdminPage({
           <p className="text-[11px] text-slate-400">
             Current account: <span className="text-white font-mono">{currentUser?.email || 'Signed out'}</span>
           </p>
-          <button
-            type="button"
-            onClick={onBack}
-            className="w-full py-2.5 rounded-xl bg-[#2d2e30] hover:bg-[#35363a] text-sm text-white font-medium transition cursor-pointer flex items-center justify-center gap-2"
-          >
-            <ArrowLeft size={16} /> Return to Workspace
-          </button>
+          <div className="space-y-2">
+            {onOpenAuth && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#4e8cff] to-[#6366f1] hover:opacity-95 text-sm text-white font-semibold transition cursor-pointer flex items-center justify-center gap-2"
+              >
+                <LogIn size={16} /> Sign In with Admin Email
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onBack}
+              className="w-full py-2.5 rounded-xl bg-[#2d2e30] hover:bg-[#35363a] text-sm text-white font-medium transition cursor-pointer flex items-center justify-center gap-2"
+            >
+              <ArrowLeft size={16} /> Return to Workspace
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -190,9 +207,21 @@ export function AdminPage({
             </div>
           </div>
 
-          <div className="text-right hidden sm:block">
-            <span className="text-[11px] text-[#9aa0a6] block">Authenticated Administrator</span>
-            <span className="text-xs font-mono text-emerald-400 font-medium">{currentUser?.email}</span>
+          <div className="flex items-center gap-3">
+            {onOpenAdminPanel && (
+              <button
+                type="button"
+                onClick={onOpenAdminPanel}
+                className="px-3 py-1.5 rounded-xl bg-[#1e1f20] hover:bg-[#2d2e30] border border-[#3c4043] text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <Sliders size={14} className="text-[#4e8cff]" />
+                <span>Admin Console</span>
+              </button>
+            )}
+            <div className="text-right hidden sm:block">
+              <span className="text-[11px] text-[#9aa0a6] block">Authenticated Administrator</span>
+              <span className="text-xs font-mono text-emerald-400 font-medium">{currentUser?.email}</span>
+            </div>
           </div>
         </div>
 

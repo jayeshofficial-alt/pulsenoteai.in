@@ -19,6 +19,7 @@ import {
   Copy,
   Check,
   X,
+  LogIn,
 } from 'lucide-react';
 import Sidebar, { AppActiveView } from './components/Sidebar';
 import PromptBar, { GeminiToolMode } from './components/PromptBar';
@@ -543,6 +544,9 @@ export function App() {
       setActiveView('blog');
     } else if (path === '/' || path === '') {
       setActiveView('marketing');
+    } else if (path === '/login') {
+      setActiveView('marketing');
+      setIsAuthModalOpen(true);
     } else if (path === '/app' || path === '/chat') {
       setActiveView('chat');
     } else if (path === '/admin') {
@@ -1030,6 +1034,30 @@ export function App() {
     setTimeout(() => setCopiedReferral(false), 2500);
   };
 
+  const handleAuthLoginSuccess = (user: UserProfile, token?: string) => {
+    setCurrentUser(user);
+    try {
+      localStorage.setItem('pulsenote_user_profile', JSON.stringify(user));
+      if (token) {
+        localStorage.setItem('pulsenote_auth_token', token);
+      }
+    } catch {
+      // ignore
+    }
+    if (user.role === 'admin' || isPulseNoteAdmin(user.email, (user as { emailVerified?: boolean }).emailVerified)) {
+      setUsageState((prev) => ({
+        ...prev,
+        isPro: true,
+        activePlan: 'admin_grant',
+        dailyPromptCount: 0,
+      }));
+      addToast('success', `Welcome Super Admin, ${user.name}!`);
+    } else {
+      addToast('success', `Welcome back, ${user.name}!`);
+    }
+    setIsAuthModalOpen(false);
+  };
+
   // 404 Not Found Route
   if (activeView === 'not_found') {
     return (
@@ -1094,10 +1122,17 @@ export function App() {
           onOpenPricing={() => setIsPricingModalOpen(true)}
           onOpenBlog={(slug) => navigateToBlog(slug ?? null)}
           onOpenLegal={(type) => setLegalModalType(type)}
+          onOpenAuth={() => setIsAuthModalOpen(true)}
           usageState={usageState}
           currentUser={currentUser}
         />
         <LegalTrustModal type={legalModalType} onClose={() => setLegalModalType(null)} />
+        <AuthModal
+          isOpen={isAuthModalOpen}
+          initialTab={authModalTab}
+          onClose={() => setIsAuthModalOpen(false)}
+          onLoginSuccess={handleAuthLoginSuccess}
+        />
         <ToastContainer toasts={toasts} onDismiss={removeToast} />
         {isPricingModalOpen && (
           <PricingModal
@@ -1161,6 +1196,7 @@ export function App() {
         geminiEnabled={isGeminiEnabled}
         isAdmin={isSuperAdmin}
         onOpenTemplates={() => setIsTemplateBuilderOpen(true)}
+        onOpenAuth={() => setIsAuthModalOpen(true)}
         currentUser={currentUser}
         onLogout={handleLogout}
       />
@@ -1277,31 +1313,40 @@ export function App() {
               </button>
             )}
 
-            {/* Profile Avatar / Trigger */}
-            <button
-              type="button"
-              onClick={() => {
-                if (currentUser) setIsClientBillingOpen(true);
-                else setIsAuthModalOpen(true);
-              }}
-              className="relative p-0.5 rounded-full hover:ring-2 hover:ring-[#4e8cff] transition-all cursor-pointer"
-              title={currentUser ? `${currentUser.name} (${currentUser.email})` : 'Sign In'}
-            >
-              {currentUser?.avatarUrl ? (
-                <img
-                  src={currentUser.avatarUrl}
-                  alt={currentUser.name}
-                  className="w-8 h-8 rounded-full object-cover"
-                />
-              ) : (
-                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#4e8cff] to-[#8b5cf6] flex items-center justify-center text-white text-xs font-bold border border-[#3c4043]">
-                  {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : <span className="text-[10px]">?</span>}
-                </div>
-              )}
-              {effectiveIsPro && (
-                <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#4e8cff] border-2 border-[#131314]" />
-              )}
-            </button>
+            {/* Profile Avatar / Clear Sign In Trigger */}
+            {currentUser ? (
+              <button
+                type="button"
+                onClick={() => setIsClientBillingOpen(true)}
+                className="relative p-0.5 rounded-full hover:ring-2 hover:ring-[#4e8cff] transition-all cursor-pointer"
+                title={`${currentUser.name} (${currentUser.email})`}
+              >
+                {currentUser.avatarUrl ? (
+                  <img
+                    src={currentUser.avatarUrl}
+                    alt={currentUser.name}
+                    className="w-8 h-8 rounded-full object-cover"
+                  />
+                ) : (
+                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#4e8cff] to-[#8b5cf6] flex items-center justify-center text-white text-xs font-bold border border-[#3c4043]">
+                    {currentUser.name ? currentUser.name.charAt(0).toUpperCase() : 'U'}
+                  </div>
+                )}
+                {effectiveIsPro && (
+                  <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#4e8cff] border-2 border-[#131314]" />
+                )}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsAuthModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1e1f20] hover:bg-[#2d2e30] border border-[#3c4043] text-xs font-medium text-white transition-all cursor-pointer shrink-0"
+                title="Sign in with Google or Admin Email"
+              >
+                <LogIn size={13} className="text-[#4e8cff]" />
+                <span>Sign In</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -1311,6 +1356,8 @@ export function App() {
             currentUser={currentUser}
             features={features}
             onBack={() => setActiveView(isGeminiEnabled ? 'chat' : 'documents')}
+            onOpenAuth={() => setIsAuthModalOpen(true)}
+            onOpenAdminPanel={() => setIsAdminPanelOpen(true)}
             onShowToast={addToast}
           />
         ) : activeView === 'team' ? (
@@ -1582,26 +1629,7 @@ export function App() {
         isOpen={isAuthModalOpen}
         initialTab={authModalTab}
         onClose={() => setIsAuthModalOpen(false)}
-        onLoginSuccess={(user: UserProfile) => {
-          setCurrentUser(user);
-          try {
-            localStorage.setItem('pulsenote_user_profile', JSON.stringify(user));
-          } catch {
-            // ignore
-          }
-          if (user.role === 'admin' || isPulseNoteAdmin(user.email, (user as { emailVerified?: boolean }).emailVerified)) {
-            setUsageState((prev) => ({
-              ...prev,
-              isPro: true,
-              activePlan: 'admin_grant',
-              dailyPromptCount: 0,
-            }));
-            addToast('success', `Welcome Super Admin, ${user.name}!`);
-          } else {
-            addToast('success', `Welcome back, ${user.name}!`);
-          }
-          setIsAuthModalOpen(false);
-        }}
+        onLoginSuccess={handleAuthLoginSuccess}
       />
 
       {/* Admin Panel Modal */}

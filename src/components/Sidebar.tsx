@@ -13,6 +13,7 @@ import {
   Layers,
   IndianRupee,
   BookOpen,
+  LogIn,
 } from 'lucide-react';
 import UserNavMenu from './UserNavMenu';
 import { isRevenueAdmin } from '../lib/firebase';
@@ -45,6 +46,7 @@ interface SidebarProps {
   geminiEnabled?: boolean;
   isAdmin?: boolean;
   onOpenTemplates?: () => void;
+  onOpenAuth?: () => void;
   currentUser?: { email?: string | null; name?: string } | null;
   onLogout?: () => void;
 }
@@ -64,6 +66,7 @@ export default function Sidebar({
   geminiEnabled = true,
   isAdmin = false,
   onOpenTemplates,
+  onOpenAuth,
   currentUser,
   onLogout,
 }: SidebarProps) {
@@ -322,6 +325,17 @@ export default function Sidebar({
           <Settings size={18} className="shrink-0 text-[#9aa0a6]" />
           {!collapsed && <span>Settings & Profile</span>}
         </button>
+
+        {!collapsed && !currentUser && onOpenAuth && (
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="w-full flex items-center gap-3 p-2.5 rounded-xl text-xs font-medium text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-colors cursor-pointer"
+          >
+            <LogIn size={16} className="shrink-0" />
+            <span>Sign In / Admin Login</span>
+          </button>
+        )}
 
         {!collapsed && currentUser && (
           <UserNavMenu
