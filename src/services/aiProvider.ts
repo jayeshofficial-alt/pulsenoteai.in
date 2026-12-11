@@ -165,14 +165,14 @@ export function getProviderChain(): AIProviderConfig[] {
 
   const openrouterFast = resolveModelName(
     [readEnv('VITE_OPENROUTER_MODEL', 'OPENROUTER_MODEL')],
-    'google/gemini-4-hydrogen'
+    'openai/gpt-4o-mini'
   );
   const openrouterPro = resolveModelName(
     [
       readEnv('VITE_OPENROUTER_PRO_MODEL', 'OPENROUTER_PRO_MODEL'),
       readEnv('VITE_OPENROUTER_MODEL', 'OPENROUTER_MODEL'),
     ],
-    'google/gemini-4-hydrogen'
+    'openai/gpt-4o'
   );
 
   return [
@@ -483,17 +483,13 @@ export async function generateWithFallback(
   const allMissingKeys =
     attempts.length > 0 && attempts.every((a) => a.error === 'API key not configured');
   if (allMissingKeys) {
-    throw new Error(
-      'AI documentation engine is not configured on this server yet. Add your personal OpenRouter API key in Settings or try again shortly.'
-    );
+    throw new Error('AI provider API keys are not configured on this server.');
   }
 
   const summary = attempts
     .map((a) => `${a.providerName} (${a.error || 'failed'})`)
     .join('; ');
-  throw new Error(
-    `AI documentation request could not be completed (${summary}). Please retry or check your Settings.`
-  );
+  throw new Error(`AI documentation request could not be completed (${summary}).`);
 }
 
 /**

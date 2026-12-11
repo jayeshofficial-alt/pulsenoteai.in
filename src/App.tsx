@@ -61,6 +61,34 @@ import { generateWithFallback, getProviderChain } from './services/aiProvider';
 
 const TODAY_DATE_STR = () => new Date().toISOString().slice(0, 10);
 
+function isConversationalAssistantPrompt(promptText: string, hasPriorMessages: boolean): boolean {
+  const trimmed = promptText.trim();
+  if (!trimmed) return false;
+  const looksLikeClinicalDictation =
+    /\b(\d+\s*(?:yo|y\/o|yr|years?\s*old)|bp\s+\d+\/\d+|hr\s+\d+|spo2|hba1c|\d+\s*(?:mg|mcg|ml)|bid|tid|qid|prn)\b/i.test(
+      trimmed
+    ) || /\b\d{1,3}[mf]\b/i.test(trimmed);
+
+  if (looksLikeClinicalDictation || trimmed.length >= 220) {
+    return false;
+  }
+
+  const startsConversational =
+    /^(what|how|why|when|where|who|which|can you|could you|would you|please explain|explain|help me|summarize|rewrite|make\s+(?:it|this)|update\s+(?:the|this)|refine|shorten|expand|add\s+(?:a|an|to)|clarify|hi|hello|hey)\b/i.test(
+      trimmed
+    ) || /\?\s*$/.test(trimmed);
+
+  if (startsConversational) {
+    return true;
+  }
+
+  const explicitTemplateTrigger =
+    /\b(soap|discharge summary|referral letter|rfc|memo|inspection|incident report|meeting minutes|progress note)\b/i.test(
+      trimmed
+    );
+  return hasPriorMessages && !explicitTemplateTrigger;
+}
+
 function parseBlogRouteFromPath(pathname: string): { isBlog: boolean; slug: string | null } {
   if (pathname === '/blog' || pathname === '/blog/') {
     return { isBlog: true, slug: null };
@@ -673,8 +701,26 @@ export function App() {
   };
 
   // Main Send Action (Focused Clinical & Enterprise Documentation)
-  const handleSend = async (overridePrompt?: string, overrideAttachment?: AttachedFile | null) => {
+  const handleSend = async (
+    overridePrompt?: string,
+    overrideAttachment?: AttachedFile | null,
+    forceTemplate: boolean = false
+  ) => {
     if (!isGeminiEnabled) return;
+
+    const rawUserPrompt = typeof overridePrompt === 'string' ? overridePrompt : input;
+    const currentAttachment = overrideAttachment !== undefined ? overrideAttachment : stagedAttachment;
+    const trimmedInput = rawUserPrompt.trim();
+
+    if (toolMode === 'understanding' && !currentAttachment) {
+      addToast('info', 'Please attach a PDF, DOCX, TXT, CSV, or image file to analyze.');
+      return;
+    }
+
+    if (!trimmedInput && !currentAttachment) {
+      addToast('error', 'Please paste a transcript or enter a prompt before sending.');
+      return;
+    }
 
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -682,35 +728,25 @@ export function App() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const rawUserPrompt = typeof overridePrompt === 'string' ? overridePrompt : input;
-    const currentAttachment = overrideAttachment !== undefined ? overrideAttachment : stagedAttachment;
-    const trimmedInput = rawUserPrompt.trim();
-
-    if (!trimmedInput && !currentAttachment) {
-      addToast('error', 'Please paste a transcript or enter a prompt before sending.');
-      return;
-    }
-
-    const userPrompt = trimmedInput || (currentAttachment ? `Structure clinical/enterprise document from ${currentAttachment.name}` : '');
+    const userPrompt = trimmedInput || (currentAttachment ? `Analyze and structure ${currentAttachment.name}` : '');
     const userMessageId = `msg_u_${Date.now()}`;
     const assistantMsgId = `msg_a_${Date.now()}`;
 
-    const isUnderstandingMode =
-      toolMode === 'understanding' || (currentAttachment && currentAttachment.category === 'image');
+    const isExplicitQuickStarter = forceTemplate;
+    const hasAttachment = Boolean(currentAttachment?.data);
 
     const userMessage: ChatMessage = {
       id: userMessageId,
       role: 'user',
       content: userPrompt,
       timestamp: Date.now(),
-      userAttachment:
-        currentAttachment?.category === 'image'
-          ? {
-              previewUrl: currentAttachment.previewUrl,
-              name: currentAttachment.name,
-              category: currentAttachment.category,
-            }
-          : undefined,
+      userAttachment: currentAttachment
+        ? {
+            previewUrl: currentAttachment.category === 'image' ? currentAttachment.previewUrl : undefined,
+            name: currentAttachment.name,
+            category: currentAttachment.category,
+          }
+        : undefined,
     };
 
     const initialAssistantMessage: ChatMessage = {
@@ -741,21 +777,100 @@ export function App() {
     }
 
     try {
-      // 1. Document / Scanned Note Image Analysis
-      if (isUnderstandingMode && currentAttachment?.data) {
-        const analysis = await understandImageWithOpenRouter(
-          userPrompt,
-          currentAttachment.data,
-          currentAttachment.type || 'image/jpeg',
-          'openai/gpt-4o-mini'
-        );
+      const authHeaders = await getAuthHeaders().catch(() => ({} as Record<string, string>));
+      const requestHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      };
+      if (currentUser?.email) requestHeaders['x-user-email'] = currentUser.email;
+
+      // 1. Attachment Analysis (Images, PDF, DOCX, TXT, CSV, JSON, MD)
+      if (hasAttachment && currentAttachment?.data) {
+        let analysisText = '';
+        const attachRes = await fetch('/api/attachments/analyze', {
+          method: 'POST',
+          headers: requestHeaders,
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt: userPrompt,
+            fileName: currentAttachment.name,
+            mimeType: currentAttachment.type,
+            data: currentAttachment.data,
+          }),
+        });
+        const attachData = await attachRes.json().catch(() => ({}));
+
+        if (!attachRes.ok) {
+          if (attachData.error === 'NOTE_LIMIT_REACHED') {
+            setIsPricingModalOpen(true);
+            throw new Error(attachData.message || 'Free monthly note limit reached.');
+          }
+          const hasClientKey = getProviderChain().some((p) => Boolean(p.apiKey && p.apiKey.trim()));
+          if (
+            attachRes.status === 503 &&
+            currentAttachment.category === 'image' &&
+            hasClientKey
+          ) {
+            analysisText = await understandImageWithOpenRouter(
+              userPrompt,
+              currentAttachment.data,
+              currentAttachment.type || 'image/jpeg',
+              'openai/gpt-4o-mini'
+            );
+          } else {
+            throw new Error(
+              attachData.message || `Unable to analyze "${currentAttachment.name}". Please try another file.`
+            );
+          }
+        } else {
+          analysisText = attachData.analysis || '';
+        }
+
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === assistantMsgId ? { ...m, content: analysis, isStreaming: false } : m
+            m.id === assistantMsgId ? { ...m, content: analysisText, isStreaming: false, error: undefined } : m
+          )
+        );
+        setUserFirestore((prev) => ({
+          ...prev,
+          notesUsedThisMonth: prev.notesUsedThisMonth + 1,
+        }));
+      } else if (!isExplicitQuickStarter && isConversationalAssistantPrompt(userPrompt, messages.length > 0)) {
+        // 2. Conversational Document Assistant & Multi-Turn Follow-Ups
+        const historyPayload = messages
+          .filter((m) => !m.error && m.content.trim())
+          .slice(-8)
+          .map((m) => ({
+            role: m.role === 'model' ? 'assistant' : 'user',
+            content: m.content,
+          }));
+        historyPayload.push({ role: 'user', content: userPrompt });
+
+        const chatRes = await fetch('/api/chat', {
+          method: 'POST',
+          headers: requestHeaders,
+          signal: controller.signal,
+          body: JSON.stringify({
+            messages: historyPayload,
+            role: 'general',
+            isPro: effectiveIsPro,
+            userEmail: currentUser?.email || '',
+            stream: false,
+          }),
+        });
+        const chatData = await chatRes.json().catch(() => ({}));
+        if (!chatRes.ok) {
+          throw new Error(chatData.error || chatData.message || 'Assistant could not process this request.');
+        }
+
+        const reply = chatData.reply || chatData.text || '';
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, content: reply, isStreaming: false, error: undefined } : m
           )
         );
       } else {
-        // 2. Deterministic Clinical & Enterprise Documentation
+        // 3. Deterministic Clinical & Enterprise Documentation
         if (!isPaidPlan && userFirestore.notesUsedThisMonth >= monthlyFreeAllowance) {
           const limitMsg = `You have used all ${monthlyFreeAllowance} free notes for this month. Upgrade to Pro for unlimited notes, or share with a colleague for 5 extra notes.`;
           setMessages((prev) =>
@@ -766,7 +881,6 @@ export function App() {
             )
           );
           setIsPricingModalOpen(true);
-          addToast('info', limitMsg);
           setIsGenerating(false);
           return;
         }
@@ -785,22 +899,9 @@ export function App() {
         }
 
         try {
-          let token = '';
-          if (auth.currentUser) {
-            try {
-              token = await auth.currentUser.getIdToken();
-            } catch {
-              // ignore
-            }
-          }
-
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (token) headers.Authorization = `Bearer ${token}`;
-          if (currentUser?.email) headers['x-user-email'] = currentUser.email;
-
           const res = await fetch('/api/notes/generate', {
             method: 'POST',
-            headers,
+            headers: requestHeaders,
             signal: controller.signal,
             body: JSON.stringify({
               input: userPrompt,
@@ -852,26 +953,23 @@ export function App() {
           }
 
           // Auto-save generated document to server store when authenticated
-          getAuthHeaders()
-            .then((docHeaders) => {
-              if (!docHeaders.Authorization) return;
-              return fetch('/api/documents', {
-                method: 'POST',
-                headers: docHeaders,
-                body: JSON.stringify({
-                  userId: (currentUser as { uid?: string } | null)?.uid || currentUser?.id || 'user_guest',
-                  userEmail: currentUser?.email || 'guest@pulsenoteai.in',
-                  title: `${detectedTemplate.toUpperCase()} - ${userPrompt.slice(0, 30)}...`,
-                  templateType: detectedTemplate,
-                  rawInput: userPrompt,
-                  sections: sectionsObj,
-                  unverifiedTokens: noteData.verification?.unverifiedTokens || [],
-                  clinicalNotice: noteData.clinicalNotice,
-                  dataRetentionNotice: noteData.dataRetentionNotice,
-                }),
-              });
-            })
-            .catch((e) => console.warn('Auto-save document failed:', e));
+          if (requestHeaders.Authorization) {
+            fetch('/api/documents', {
+              method: 'POST',
+              headers: requestHeaders,
+              body: JSON.stringify({
+                userId: (currentUser as { uid?: string } | null)?.uid || currentUser?.id || 'user_guest',
+                userEmail: currentUser?.email || 'guest@pulsenoteai.in',
+                title: `${detectedTemplate.toUpperCase()} - ${userPrompt.slice(0, 30)}...`,
+                templateType: detectedTemplate,
+                rawInput: userPrompt,
+                sections: sectionsObj,
+                unverifiedTokens: noteData.verification?.unverifiedTokens || [],
+                clinicalNotice: noteData.clinicalNotice,
+                dataRetentionNotice: noteData.dataRetentionNotice,
+              }),
+            }).catch((e) => console.warn('Auto-save document failed:', e));
+          }
 
           setMessages((prev) =>
             prev.map((m) =>
@@ -905,7 +1003,6 @@ export function App() {
                 : m
             )
           );
-          addToast('error', errorMsg);
         }
       }
     } catch (err: unknown) {
@@ -914,7 +1011,6 @@ export function App() {
       setMessages((prev) =>
         prev.map((m) => (m.id === assistantMsgId ? { ...m, isStreaming: false, error: errMsg } : m))
       );
-      addToast('error', errMsg);
     } finally {
       setIsGenerating(false);
       abortControllerRef.current = null;
@@ -927,22 +1023,22 @@ export function App() {
       const p =
         '62F primary care follow-up for Type 2 diabetes and burning feet at night x 3 months. Home fasting glucose 160-195. Meds: Metformin 1000mg BID, Glipizide 5mg daily. BP 142/88, HR 78, BMI 31.2, POC HbA1c 8.6%. Decreased monofilament sensation bilaterally. Plan: add Empagliflozin 10mg daily, start Gabapentin 100mg TID, repeat labs in 12 weeks.';
       setInput(p);
-      handleSend(p, null);
+      handleSend(p, null, true);
     } else if (actionTitle === 'Discharge Summary') {
       const p =
         'Discharge summary: Admitted 10-Oct, discharged 14-Oct. 62F acute bacterial pneumonia (Strep pneumoniae). Treated with IV Ceftriaxone then oral Augmentin 875/125 BID x 5d. Afebrile 48h, SpO2 98% RA. Follow up pulmonology in 3 weeks.';
       setInput(p);
-      handleSend(p, null);
+      handleSend(p, null, true);
     } else if (actionTitle === 'Referral Letter') {
       const p =
         'Referral letter from Dr. Rao (Primary Care) to Dr. Sharma (Endocrinology) for 58M with T2DM HbA1c 9.4% on Metformin 1000mg BID and Glimepiride 4mg daily, progressive peripheral neuropathy x 3 months. Requesting GLP-1 evaluation.';
       setInput(p);
-      handleSend(p, null);
+      handleSend(p, null, true);
     } else if (actionTitle === 'Engineering RFC') {
       const p =
         'Engineering RFC: Migrate primary workspace login to OAuth SSO to reduce password reset tickets by 70%. Risks: legacy service accounts need fallback token flow. Rollout in 2 weeks across staging and production.';
       setInput(p);
-      handleSend(p, null);
+      handleSend(p, null, true);
     }
   };
 
@@ -1008,6 +1104,7 @@ export function App() {
           previewUrl: category === 'image' ? data : undefined,
           data,
         });
+        setToolMode('understanding');
         addToast('success', `Attached "${file.name}"`);
       };
       reader.readAsDataURL(file);
@@ -1195,6 +1292,7 @@ export function App() {
         onToggleView={navigateToView}
         geminiEnabled={isGeminiEnabled}
         isAdmin={isSuperAdmin}
+        isPaidPlan={effectiveIsPro}
         onOpenTemplates={() => setIsTemplateBuilderOpen(true)}
         onOpenAuth={() => setIsAuthModalOpen(true)}
         currentUser={currentUser}
@@ -1233,16 +1331,18 @@ export function App() {
                 </span>
               </button>
 
-              {/* Referral Trigger */}
-              <button
-                type="button"
-                onClick={() => setIsReferralModalOpen(true)}
-                className="px-2.5 py-1 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-xs font-medium text-emerald-300 flex items-center gap-1.5 transition cursor-pointer"
-                title="Share with a colleague — both get 5 extra notes"
-              >
-                <Gift size={13} />
-                <span>+5 Free Notes</span>
-              </button>
+              {/* Referral Trigger (free/trial users only) */}
+              {!isPaidPlan && (
+                <button
+                  type="button"
+                  onClick={() => setIsReferralModalOpen(true)}
+                  className="px-2.5 py-1 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-xs font-medium text-emerald-300 flex items-center gap-1.5 transition cursor-pointer"
+                  title="Share with a colleague — both get 5 extra notes"
+                >
+                  <Gift size={13} />
+                  <span>+5 Free Notes</span>
+                </button>
+              )}
             </div>
           </div>
 

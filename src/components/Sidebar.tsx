@@ -45,6 +45,7 @@ interface SidebarProps {
   onToggleView?: (view: AppActiveView) => void;
   geminiEnabled?: boolean;
   isAdmin?: boolean;
+  isPaidPlan?: boolean;
   onOpenTemplates?: () => void;
   onOpenAuth?: () => void;
   currentUser?: { email?: string | null; name?: string } | null;
@@ -65,6 +66,7 @@ export default function Sidebar({
   onToggleView,
   geminiEnabled = true,
   isAdmin = false,
+  isPaidPlan = false,
   onOpenTemplates,
   onOpenAuth,
   currentUser,
@@ -302,17 +304,19 @@ export default function Sidebar({
 
       {/* Footer: Upgrade & Settings */}
       <div className="mt-auto space-y-2 pt-2 border-t border-[#3c4043]/30">
-        <button
-          type="button"
-          onClick={onOpenUpgrade}
-          className={`w-full bg-gradient-to-r from-[#4e8cff] to-[#8b5cf6] hover:from-[#3b7cee] hover:to-[#7c4ae6] rounded-full py-2.5 text-xs font-semibold flex items-center justify-center gap-2 text-white shadow-lg shadow-[#4e8cff]/10 transition-all cursor-pointer ${
-            collapsed ? 'px-0' : 'px-4'
-          }`}
-          title="Upgrade Plan"
-        >
-          <Gem size={15} className="shrink-0" />
-          {!collapsed && <span>Upgrade Plan</span>}
-        </button>
+        {!isAdmin && !isPaidPlan && (
+          <button
+            type="button"
+            onClick={onOpenUpgrade}
+            className={`w-full bg-gradient-to-r from-[#4e8cff] to-[#8b5cf6] hover:from-[#3b7cee] hover:to-[#7c4ae6] rounded-full py-2.5 text-xs font-semibold flex items-center justify-center gap-2 text-white shadow-lg shadow-[#4e8cff]/10 transition-all cursor-pointer ${
+              collapsed ? 'px-0' : 'px-4'
+            }`}
+            title="Upgrade Plan"
+          >
+            <Gem size={15} className="shrink-0" />
+            {!collapsed && <span>Upgrade Plan</span>}
+          </button>
+        )}
 
         <button
           type="button"

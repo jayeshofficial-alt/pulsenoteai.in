@@ -205,9 +205,23 @@ export const MarketingSite: React.FC<MarketingSiteProps> = ({
   onOpenBlog,
   onOpenLegal,
   onOpenAuth,
-  usageState: _usageState,
+  usageState,
   currentUser,
 }) => {
+  const isAdminUser = Boolean(
+    currentUser &&
+      (currentUser.role === 'admin' ||
+        ['jayeshofficial@gmail.com', 'contact@pulsenoteai.in', 'wagh.jayesh@gmail.com'].includes(
+          (currentUser.email || '').trim().toLowerCase()
+        ))
+  );
+  const isPaidSubscriber = Boolean(
+    usageState?.isPro ||
+      (usageState?.activePlan && usageState.activePlan !== 'free') ||
+      currentUser?.subscription?.isPro ||
+      (currentUser?.subscription?.tier && currentUser.subscription.tier !== 'free')
+  );
+  const isAdminOrPaid = isAdminUser || isPaidSubscriber;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   // Audience tabs (For Clinics & For Companies)
   const [audienceTab, setAudienceTab] = useState<'clinics' | 'companies'>('clinics');
@@ -287,12 +301,7 @@ export const MarketingSite: React.FC<MarketingSiteProps> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (res.status === 503 || data?.error === 'AI_PROVIDER_UNCONFIGURED') {
-          throw new Error(
-            'Live AI generation is temporarily unavailable on the public sandbox. Click "Start free" to open the workspace with your own OpenRouter key.'
-          );
-        }
-        throw new Error(data.error || `SOAP generation failed (${res.status})`);
+        throw new Error(data.message || data.error || `SOAP generation failed (${res.status})`);
       }
       const reply = data.reply || data.text || '';
       if (!reply) {
@@ -575,13 +584,15 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
               </button>
             )}
 
-            <button
-              onClick={onLaunchApp}
-              className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-lg bg-gradient-to-r from-[#4e8cff] to-[#ff5757] hover:opacity-95 text-xs font-semibold text-white shadow-lg shadow-[#4e8cff]/20 transition-all cursor-pointer"
-            >
-              <span>Start free</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            {!isAdminOrPaid && (
+              <button
+                onClick={onLaunchApp}
+                className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-lg bg-gradient-to-r from-[#4e8cff] to-[#ff5757] hover:opacity-95 text-xs font-semibold text-white shadow-lg shadow-[#4e8cff]/20 transition-all cursor-pointer"
+              >
+                <span>Start free</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -681,7 +692,7 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
               onClick={onLaunchApp}
               className="w-full sm:w-auto px-8 py-3.5 rounded-xl bg-gradient-to-r from-[#4e8cff] to-[#ff5757] hover:opacity-95 text-white font-bold text-sm shadow-xl shadow-[#4e8cff]/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
-              <span>Start free</span>
+              <span>{isAdminOrPaid ? 'Open Workspace' : 'Start free'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
 
@@ -1301,7 +1312,7 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
                 onClick={onLaunchApp}
                 className="mt-8 w-full py-2.5 rounded-xl bg-[#2d2e30] hover:bg-[#3c4043] text-white font-medium text-xs transition-colors cursor-pointer"
               >
-                Start free
+                {isAdminOrPaid ? 'Open Workspace' : 'Start free'}
               </button>
             </div>
 
@@ -1832,7 +1843,7 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
                   onClick={onLaunchApp}
                   className="px-8 py-3.5 rounded-xl bg-gradient-to-r from-[#4e8cff] to-[#ff5757] hover:opacity-95 text-white font-bold text-xs shadow-xl shadow-[#4e8cff]/20 transition-all flex items-center gap-2 cursor-pointer"
                 >
-                  <span>Start Free Workspace</span>
+                  <span>{isAdminOrPaid ? 'Open Workspace' : 'Start Free Workspace'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
                 <button

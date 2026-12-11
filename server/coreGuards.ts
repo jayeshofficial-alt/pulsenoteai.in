@@ -376,3 +376,94 @@ export function escapeCsvCell(value: unknown): string {
 export function escapeRegex(value: string): string {
   return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+/**
+ * Deterministic rule-based structured extractor used as an input-grounded fallback
+ * when upstream LLM providers are unavailable or unconfigured. Never invents facts.
+ */
+export function buildDeterministicStructuredNote(
+  rawInput: string,
+  requiredKeys: string[]
+): Record<string, string> {
+  const clean = String(rawInput || '').replace(/\r\n/g, '\n').trim();
+  const segments = clean
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const buckets: Record<string, string[]> = {};
+  for (const key of requiredKeys) {
+    buckets[key] = [];
+  }
+
+  const pickTargetKey = (segment: string): string => {
+    const lower = segment.toLowerCase();
+    const keyMap = new Map(requiredKeys.map((k) => [k.toLowerCase(), k]));
+
+    // Clinical SOAP heuristics
+    if (keyMap.has('subjective') && keyMap.has('objective') && keyMap.has('assessment') && keyMap.has('plan')) {
+      if (/\b(plan|start|started|add|added|initiate|prescribe|follow[\s-]?up|repeat|recheck|review|continue|return precautions|counsel|refer|qd|bid|tid|qid|prn)\b/i.test(lower)) {
+        return keyMap.get('plan')!;
+      }
+      if (/\b(assessment|diagnosis|impression|differential|likely|acute\s+\w+\s+bronchitis|stable\s+post|uncontrolled|neuropathy|hypertension)\b/i.test(lower)) {
+        return keyMap.get('assessment')!;
+      }
+      if (/\b(bp|blood pressure|hr|heart rate|rr|temp|temperature|spo2|bmi|hba1c|ecg|ekg|echo|lvef|lab|labs|glucose|exam|physical|lungs|s1\/s2|jvp|edema|monofilament|rapid|pcr|vitals?|mmhg|bpm)\b/i.test(lower)) {
+        return keyMap.get('objective')!;
+      }
+      return keyMap.get('subjective')!;
+    }
+
+    // Direct label prefix match (e.g. "Risks: ...", "Motivation: ...")
+    for (const key of requiredKeys) {
+      const readable = key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+      if (lower.startsWith(`${readable}:`) || lower.startsWith(`${key.toLowerCase()}:`)) {
+        return key;
+      }
+    }
+
+    // Keyword matching per schema field name
+    const patterns: Array<[string, RegExp]> = [
+      ['plan', /\b(plan|next step|follow[\s-]?up|action item|timeline|rollout|recommend|milestone|week)\b/i],
+      ['actionitems', /\b(action|owner|deadline|todo|next step|assign|by\s+(?:monday|tuesday|wednesday|thursday|friday|\d{1,2}))\b/i],
+      ['nextsteps', /\b(next|follow[\s-]?up|action|owner|deadline)\b/i],
+      ['risks', /\b(risk|caveat|blocker|concern|fallback|issue|failure|defect)\b/i],
+      ['defects', /\b(defect|crack|damage|leak|hazard|issue|repair|broken|missing)\b/i],
+      ['recommendations', /\b(recommend|repair|mitigate|action|fix|replace|inspect)\b/i],
+      ['rollout', /\b(rollout|deploy|phase|stage|staging|production|timeline|weeks?)\b/i],
+      ['motivation', /\b(why|problem|reduce|burnout|ticket|latency|goal|because)\b/i],
+      ['rationale', /\b(because|rationale|reason|tradeoff|benefit|impact)\b/i],
+      ['decision', /\b(decide|decision|approved|chosen|select|migrate|adopt)\b/i],
+      ['proposal', /\b(propose|proposal|design|architecture|migrate|oauth|sso|implement)\b/i],
+      ['dischargemedications', /\b(med|medication|mg|mcg|bid|tid|daily|aspirin|augmentin|ceftriaxone|antibiotic)\b/i],
+      ['followupinstructions', /\b(follow[\s-]?up|return|pulmonology|clinic|weeks?|days?)\b/i],
+      ['admissiondate', /\b(admit|admitted|admission)\b/i],
+      ['dischargedate', /\b(discharge|discharged)\b/i],
+      ['requestedaction', /\b(request|requesting|evaluate|evaluation|consult|consultation)\b/i],
+      ['currentmedications', /\b(med|medication|mg|mcg|bid|tid|daily)\b/i],
+    ];
+
+    for (const [kNorm, re] of patterns) {
+      for (const reqKey of requiredKeys) {
+        if (reqKey.toLowerCase() === kNorm && re.test(lower)) {
+          return reqKey;
+        }
+      }
+    }
+
+    return requiredKeys[0] || 'summary';
+  };
+
+  for (const seg of segments) {
+    const target = pickTargetKey(seg);
+    if (buckets[target]) {
+      buckets[target].push(seg);
+    }
+  }
+
+  const out: Record<string, string> = {};
+  for (const key of requiredKeys) {
+    out[key] = buckets[key]?.length ? buckets[key].join(' ') : NOT_SPECIFIED_PHRASE;
+  }
+  return out;
+}

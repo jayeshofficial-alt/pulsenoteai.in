@@ -16,7 +16,12 @@ import {
   escapeHtml,
   escapeCsvCell,
   escapeRegex,
+  buildDeterministicStructuredNote,
 } from '../server/coreGuards.js';
+import {
+  extractAttachmentContent,
+  buildDeterministicAttachmentAnalysis,
+} from '../server/attachmentUtils.js';
 
 test('Free-tier note limit allows 5 notes and blocks 6th with HTTP 403 NOTE_LIMIT_REACHED', () => {
   for (let used = 0; used < FREE_MONTHLY_NOTE_LIMIT; used++) {
@@ -186,4 +191,31 @@ test('escapeHtml, escapeCsvCell, and escapeRegex sanitize untrusted inputs', () 
   assert.equal(escapeCsvCell('+1+1'), `"'+1+1"`);
   assert.equal(escapeCsvCell('normal "name"'), '"normal ""name"""');
   assert.equal(escapeRegex('a+b*(c)?'), 'a\\+b\\*\\(c\\)\\?');
+});
+
+test('buildDeterministicStructuredNote classifies clinical encounter without inventing missing sections', () => {
+  const input =
+    '45M acute onset chest pain 2 days, worse on exertion. BP 150/95, HR 92, ECG normal. Plan: started aspirin 75mg, review in 1 week.';
+  const note = buildDeterministicStructuredNote(input, ['subjective', 'objective', 'assessment', 'plan']);
+  assert.match(note.subjective, /45M acute onset chest pain/i);
+  assert.match(note.objective, /BP 150\/95/i);
+  assert.equal(note.assessment, NOT_SPECIFIED_PHRASE);
+  assert.match(note.plan, /aspirin 75mg/i);
+});
+
+test('extractAttachmentContent extracts text/plain and builds deterministic attachment summary', () => {
+  const sampleText = 'Patient BP 138/84 mmHg. Follow up in 2 weeks. Start Metformin 500mg daily.';
+  const dataUrl = `data:text/plain;base64,${Buffer.from(sampleText, 'utf8').toString('base64')}`;
+  const parsed = extractAttachmentContent({
+    fileName: 'lab-summary.txt',
+    mimeType: 'text/plain',
+    data: dataUrl,
+  });
+  assert.equal(parsed.kind, 'text');
+  assert.equal(parsed.extractedText, sampleText);
+
+  const summary = buildDeterministicAttachmentAnalysis('lab-summary.txt', parsed.extractedText, 'Summarize vitals');
+  assert.match(summary, /Attachment Analysis: lab-summary\.txt/);
+  assert.match(summary, /138\/84/);
+  assert.match(summary, /Metformin 500mg/);
 });

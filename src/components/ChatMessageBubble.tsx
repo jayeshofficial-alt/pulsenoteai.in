@@ -164,7 +164,7 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = ({
     return (
       <div className="flex justify-end w-full">
         <div className="bg-[#1e1f20] text-[#e3e3e3] ml-auto max-w-[85%] md:max-w-[70%] p-4 rounded-3xl border border-[#3c4043]/40 shadow-sm leading-relaxed text-[15px] space-y-2">
-          {message.userAttachment?.previewUrl && (
+          {message.userAttachment?.previewUrl ? (
             <div className="relative rounded-xl overflow-hidden max-w-xs border border-[#3c4043] bg-black">
               <img
                 src={message.userAttachment.previewUrl}
@@ -172,7 +172,12 @@ export const ChatMessageBubble: React.FC<ChatMessageBubbleProps> = ({
                 className="w-full max-h-48 object-cover rounded-lg"
               />
             </div>
-          )}
+          ) : message.userAttachment?.name ? (
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#131314] border border-[#3c4043] text-xs text-[#c4c7c5]">
+              <FileText size={13} className="text-emerald-400 shrink-0" />
+              <span className="font-medium truncate max-w-[240px]">{message.userAttachment.name}</span>
+            </div>
+          ) : null}
           <div className="whitespace-pre-wrap">{message.content}</div>
         </div>
       </div>

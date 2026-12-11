@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   Plus,
   Mic,
@@ -43,8 +43,16 @@ export default function PromptBar({
   onShowToast,
 }: PromptBarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [input]);
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (isGenerating && onStop) {
@@ -95,9 +103,7 @@ export default function PromptBar({
         data,
       };
       onSetAttachedFile?.(newAttachment);
-      if (isImage) {
-        onSetToolMode?.('understanding');
-      }
+      onSetToolMode?.('understanding');
       onShowToast?.('success', `Attached "${file.name}"`);
     };
     reader.readAsDataURL(file);
@@ -114,9 +120,9 @@ export default function PromptBar({
     if (toolMode === 'understanding') {
       return attachedFile
         ? `Ask a documentation question about ${attachedFile.name}...`
-        : 'Attach a clinical note, lab summary, or document to structure...';
+        : 'Attach a PDF, DOCX, TXT, CSV, or image to analyze...';
     }
-    return 'Paste a clinical transcript, encounter notes, or ask to draft a SOAP note, discharge summary, referral, memo, or RFC...';
+    return 'Paste transcript or notes, or ask to draft a SOAP note, RFC, or memo...';
   };
 
   return (
@@ -196,13 +202,32 @@ export default function PromptBar({
           </div>
         )}
 
-        {/* Text Input */}
-        <input
+        {/* Missing Attachment Prompt in Analyze Mode */}
+        {toolMode === 'understanding' && !attachedFile && (
+          <div className="mx-2 mb-2 px-3 py-2 rounded-2xl bg-[#131314] border border-emerald-500/30 flex items-center justify-between gap-2 text-xs">
+            <span className="text-[#9aa0a6]">
+              Upload a <strong className="text-emerald-300">PDF, DOCX, TXT, CSV, JSON, or image</strong> to analyze.
+            </span>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 font-medium transition-colors cursor-pointer shrink-0"
+            >
+              Choose File
+            </button>
+          </div>
+        )}
+
+        {/* Text Input (Auto-expanding multi-line transcript & assistant input) */}
+        <textarea
+          ref={textareaRef}
+          rows={1}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={getPlaceholder()}
-          className="w-full bg-transparent outline-none px-4 py-2 text-[15px] text-[#e3e3e3] placeholder:text-[#9aa0a6]"
+          aria-label="Clinical or enterprise documentation prompt"
+          className="w-full bg-transparent outline-none px-4 py-2 text-[15px] text-[#e3e3e3] placeholder:text-[#9aa0a6] resize-none overflow-y-auto max-h-40 leading-relaxed"
           autoFocus
         />
 
@@ -245,10 +270,17 @@ export default function PromptBar({
             ) : (
               <button
                 type="button"
-                onClick={() => onSend()}
-                disabled={!input.trim() && !attachedFile}
+                onClick={() => {
+                  if (toolMode === 'understanding' && !attachedFile) {
+                    onShowToast?.('info', 'Please choose a file to analyze first.');
+                    fileInputRef.current?.click();
+                    return;
+                  }
+                  onSend();
+                }}
+                disabled={(!input.trim() && !attachedFile) && toolMode !== 'understanding'}
                 className="bg-white text-black disabled:opacity-40 disabled:hover:bg-white p-2.5 rounded-full hover:bg-gray-200 transition-all cursor-pointer shadow-md flex items-center justify-center"
-                title="Generate structured document"
+                title={toolMode === 'understanding' && !attachedFile ? 'Choose file to analyze' : 'Generate structured document'}
               >
                 <Send size={16} />
               </button>

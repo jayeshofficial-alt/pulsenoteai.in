@@ -1648,14 +1648,14 @@ function getProviderChain() {
   );
   const openrouterFast = resolveModelName(
     [readEnv("VITE_OPENROUTER_MODEL", "OPENROUTER_MODEL")],
-    "google/gemini-4-hydrogen"
+    "openai/gpt-4o-mini"
   );
   const openrouterPro = resolveModelName(
     [
       readEnv("VITE_OPENROUTER_PRO_MODEL", "OPENROUTER_PRO_MODEL"),
       readEnv("VITE_OPENROUTER_MODEL", "OPENROUTER_MODEL")
     ],
-    "google/gemini-4-hydrogen"
+    "openai/gpt-4o"
   );
   return [
     {
@@ -1891,14 +1891,10 @@ async function generateWithFallback(options) {
   }
   const allMissingKeys = attempts.length > 0 && attempts.every((a) => a.error === "API key not configured");
   if (allMissingKeys) {
-    throw new Error(
-      "AI documentation engine is not configured on this server yet. Add your personal OpenRouter API key in Settings or try again shortly."
-    );
+    throw new Error("AI provider API keys are not configured on this server.");
   }
   const summary = attempts.map((a) => `${a.providerName} (${a.error || "failed"})`).join("; ");
-  throw new Error(
-    `AI documentation request could not be completed (${summary}). Please retry or check your Settings.`
-  );
+  throw new Error(`AI documentation request could not be completed (${summary}).`);
 }
 async function* streamWithFallback(options) {
   const messages = buildNormalizedMessages(options);
@@ -3202,6 +3198,305 @@ function escapeCsvCell(value) {
   const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   return `"${safe.replace(/"/g, '""')}"`;
 }
+function buildDeterministicStructuredNote(rawInput, requiredKeys) {
+  const clean = String(rawInput || "").replace(/\r\n/g, "\n").trim();
+  const segments = clean.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+  const buckets = {};
+  for (const key of requiredKeys) {
+    buckets[key] = [];
+  }
+  const pickTargetKey = (segment) => {
+    const lower = segment.toLowerCase();
+    const keyMap = new Map(requiredKeys.map((k) => [k.toLowerCase(), k]));
+    if (keyMap.has("subjective") && keyMap.has("objective") && keyMap.has("assessment") && keyMap.has("plan")) {
+      if (/\b(plan|start|started|add|added|initiate|prescribe|follow[\s-]?up|repeat|recheck|review|continue|return precautions|counsel|refer|qd|bid|tid|qid|prn)\b/i.test(lower)) {
+        return keyMap.get("plan");
+      }
+      if (/\b(assessment|diagnosis|impression|differential|likely|acute\s+\w+\s+bronchitis|stable\s+post|uncontrolled|neuropathy|hypertension)\b/i.test(lower)) {
+        return keyMap.get("assessment");
+      }
+      if (/\b(bp|blood pressure|hr|heart rate|rr|temp|temperature|spo2|bmi|hba1c|ecg|ekg|echo|lvef|lab|labs|glucose|exam|physical|lungs|s1\/s2|jvp|edema|monofilament|rapid|pcr|vitals?|mmhg|bpm)\b/i.test(lower)) {
+        return keyMap.get("objective");
+      }
+      return keyMap.get("subjective");
+    }
+    for (const key of requiredKeys) {
+      const readable = key.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+      if (lower.startsWith(`${readable}:`) || lower.startsWith(`${key.toLowerCase()}:`)) {
+        return key;
+      }
+    }
+    const patterns = [
+      ["plan", /\b(plan|next step|follow[\s-]?up|action item|timeline|rollout|recommend|milestone|week)\b/i],
+      ["actionitems", /\b(action|owner|deadline|todo|next step|assign|by\s+(?:monday|tuesday|wednesday|thursday|friday|\d{1,2}))\b/i],
+      ["nextsteps", /\b(next|follow[\s-]?up|action|owner|deadline)\b/i],
+      ["risks", /\b(risk|caveat|blocker|concern|fallback|issue|failure|defect)\b/i],
+      ["defects", /\b(defect|crack|damage|leak|hazard|issue|repair|broken|missing)\b/i],
+      ["recommendations", /\b(recommend|repair|mitigate|action|fix|replace|inspect)\b/i],
+      ["rollout", /\b(rollout|deploy|phase|stage|staging|production|timeline|weeks?)\b/i],
+      ["motivation", /\b(why|problem|reduce|burnout|ticket|latency|goal|because)\b/i],
+      ["rationale", /\b(because|rationale|reason|tradeoff|benefit|impact)\b/i],
+      ["decision", /\b(decide|decision|approved|chosen|select|migrate|adopt)\b/i],
+      ["proposal", /\b(propose|proposal|design|architecture|migrate|oauth|sso|implement)\b/i],
+      ["dischargemedications", /\b(med|medication|mg|mcg|bid|tid|daily|aspirin|augmentin|ceftriaxone|antibiotic)\b/i],
+      ["followupinstructions", /\b(follow[\s-]?up|return|pulmonology|clinic|weeks?|days?)\b/i],
+      ["admissiondate", /\b(admit|admitted|admission)\b/i],
+      ["dischargedate", /\b(discharge|discharged)\b/i],
+      ["requestedaction", /\b(request|requesting|evaluate|evaluation|consult|consultation)\b/i],
+      ["currentmedications", /\b(med|medication|mg|mcg|bid|tid|daily)\b/i]
+    ];
+    for (const [kNorm, re] of patterns) {
+      for (const reqKey of requiredKeys) {
+        if (reqKey.toLowerCase() === kNorm && re.test(lower)) {
+          return reqKey;
+        }
+      }
+    }
+    return requiredKeys[0] || "summary";
+  };
+  for (const seg of segments) {
+    const target = pickTargetKey(seg);
+    if (buckets[target]) {
+      buckets[target].push(seg);
+    }
+  }
+  const out = {};
+  for (const key of requiredKeys) {
+    out[key] = buckets[key]?.length ? buckets[key].join(" ") : NOT_SPECIFIED_PHRASE;
+  }
+  return out;
+}
+
+// server/attachmentUtils.ts
+import zlib from "zlib";
+function decodeBase64DataUrl(dataUrlOrBase64) {
+  const raw = String(dataUrlOrBase64 || "").trim();
+  if (!raw) return null;
+  const commaIdx = raw.indexOf(",");
+  const base64Part = raw.startsWith("data:") && commaIdx !== -1 ? raw.slice(commaIdx + 1) : raw;
+  try {
+    return Buffer.from(base64Part, "base64");
+  } catch {
+    return null;
+  }
+}
+function decodeXmlEntities(xml) {
+  return xml.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec) || 32)).replace(/&#x([0-9a-f]+);/gi, (_m, hex) => String.fromCharCode(parseInt(hex, 16) || 32));
+}
+function extractTextFromDocxBuffer(buf) {
+  let eocdOffset = -1;
+  for (let i = Math.max(0, buf.length - 65557); i <= buf.length - 22; i++) {
+    if (buf.readUInt32LE(i) === 101010256) {
+      eocdOffset = i;
+    }
+  }
+  if (eocdOffset === -1) return "";
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  const cdEntries = buf.readUInt16LE(eocdOffset + 10);
+  let cursor = cdOffset;
+  for (let idx = 0; idx < cdEntries && cursor + 46 <= buf.length; idx++) {
+    if (buf.readUInt32LE(cursor) !== 33639248) break;
+    const method = buf.readUInt16LE(cursor + 10);
+    const compressedSize = buf.readUInt32LE(cursor + 20);
+    const fileNameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+    const entryName = buf.toString("utf8", cursor + 46, cursor + 46 + fileNameLen);
+    cursor += 46 + fileNameLen + extraLen + commentLen;
+    if (entryName !== "word/document.xml") continue;
+    if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 67324752) {
+      return "";
+    }
+    const lhNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const lhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+    const compressedSlice = buf.subarray(dataStart, dataStart + compressedSize);
+    let xmlBuf;
+    if (method === 0) {
+      xmlBuf = compressedSlice;
+    } else if (method === 8) {
+      xmlBuf = zlib.inflateRawSync(compressedSlice);
+    } else {
+      return "";
+    }
+    const xml = xmlBuf.toString("utf8");
+    const text = xml.replace(/<w:tab\b[^>]*\/>/g, "	").replace(/<w:br\b[^>]*\/>/g, "\n").replace(/<\/w:p>/g, "\n").replace(/<\/w:tr>/g, "\n").replace(/<\/w:tc>/g, " | ").replace(/<[^>]+>/g, "");
+    return decodeXmlEntities(text).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  return "";
+}
+function unescapePdfLiteral(str) {
+  return str.replace(/\\n/g, "\n").replace(/\\r/g, "\r").replace(/\\t/g, "	").replace(/\\\(/g, "(").replace(/\\\)/g, ")").replace(/\\\\/g, "\\").replace(/\\([0-7]{1,3})/g, (_m, oct) => String.fromCharCode(parseInt(oct, 8)));
+}
+function extractTextOperatorsFromPdfContent(content) {
+  const chunks = [];
+  const tjMatches = content.matchAll(/\((?:\\.|[^\\()])*\)\s*Tj/g);
+  for (const m of tjMatches) {
+    const inner = m[0].replace(/\)\s*Tj$/, "").slice(1);
+    chunks.push(unescapePdfLiteral(inner));
+  }
+  const tjArrayMatches = content.matchAll(/\[([\s\S]*?)\]\s*TJ/g);
+  for (const arr of tjArrayMatches) {
+    const literals = arr[1].matchAll(/\((?:\\.|[^\\()])*\)/g);
+    const parts = [];
+    for (const lit of literals) {
+      parts.push(unescapePdfLiteral(lit[0].slice(1, -1)));
+    }
+    if (parts.length > 0) chunks.push(parts.join(""));
+  }
+  return chunks.join(" ").replace(/\s+/g, " ").trim();
+}
+function extractTextFromPdfBuffer(buf) {
+  const latin = buf.toString("latin1");
+  const collected = [];
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  for (const match of latin.matchAll(streamRegex)) {
+    const startOffset = (match.index ?? 0) + match[0].indexOf(match[1]);
+    const rawSlice = buf.subarray(startOffset, startOffset + match[1].length);
+    let decoded = "";
+    try {
+      decoded = zlib.inflateSync(rawSlice).toString("latin1");
+    } catch {
+      decoded = match[1];
+    }
+    if (/Tj|TJ/.test(decoded)) {
+      const opText = extractTextOperatorsFromPdfContent(decoded);
+      if (opText) collected.push(opText);
+    }
+  }
+  if (collected.length === 0) {
+    const directText = extractTextOperatorsFromPdfContent(latin);
+    if (directText) collected.push(directText);
+  }
+  return collected.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function extractAttachmentContent(params) {
+  const fileName = String(params.fileName || "attachment").trim();
+  const mimeType = String(params.mimeType || "application/octet-stream").trim().toLowerCase();
+  const rawData = String(params.data || "");
+  const lowerName = fileName.toLowerCase();
+  if (mimeType.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(lowerName)) {
+    const dataUrl = rawData.startsWith("data:") || rawData.startsWith("http") ? rawData : `data:${mimeType || "image/jpeg"};base64,${rawData}`;
+    return {
+      kind: "image",
+      fileName,
+      mimeType: mimeType || "image/jpeg",
+      extractedText: "",
+      dataUrl
+    };
+  }
+  const buf = decodeBase64DataUrl(rawData);
+  if (!buf || buf.length === 0) {
+    return {
+      kind: "unsupported",
+      fileName,
+      mimeType,
+      extractedText: "",
+      note: "Attachment payload was empty or unreadable."
+    };
+  }
+  if (mimeType.startsWith("text/") || mimeType.includes("json") || mimeType.includes("csv") || /\.(txt|md|csv|json|log)$/i.test(lowerName)) {
+    const extracted = buf.toString("utf8").replace(/\r\n/g, "\n").trim().slice(0, 5e4);
+    return {
+      kind: extracted ? "text" : "unsupported",
+      fileName,
+      mimeType,
+      extractedText: extracted,
+      note: extracted ? void 0 : "The uploaded text file is empty."
+    };
+  }
+  if (lowerName.endsWith(".docx") || mimeType.includes("wordprocessingml")) {
+    try {
+      const extracted = extractTextFromDocxBuffer(buf).slice(0, 5e4);
+      return {
+        kind: extracted ? "text" : "unsupported",
+        fileName,
+        mimeType,
+        extractedText: extracted,
+        note: extracted ? void 0 : "Could not extract readable text from this DOCX file."
+      };
+    } catch {
+      return {
+        kind: "unsupported",
+        fileName,
+        mimeType,
+        extractedText: "",
+        note: "Could not extract text from this DOCX archive."
+      };
+    }
+  }
+  if (lowerName.endsWith(".pdf") || mimeType.includes("pdf")) {
+    try {
+      const extracted = extractTextFromPdfBuffer(buf).slice(0, 5e4);
+      return {
+        kind: extracted ? "text" : "unsupported",
+        fileName,
+        mimeType,
+        extractedText: extracted,
+        note: extracted ? void 0 : "This PDF appears scanned/image-only or uses compressed font encoding. Try uploading a screenshot/image of the page or pasting the text directly."
+      };
+    } catch {
+      return {
+        kind: "unsupported",
+        fileName,
+        mimeType,
+        extractedText: "",
+        note: "Could not extract readable text from this PDF file."
+      };
+    }
+  }
+  const textCandidate = buf.toString("utf8").replace(/[^\x20-\x7E\n\r\t]/g, " ").replace(/\s{3,}/g, " ").trim();
+  if (textCandidate.length >= 20) {
+    return {
+      kind: "text",
+      fileName,
+      mimeType,
+      extractedText: textCandidate.slice(0, 5e4)
+    };
+  }
+  return {
+    kind: "unsupported",
+    fileName,
+    mimeType,
+    extractedText: "",
+    note: `Unsupported binary format (${fileName}). Supported formats: PNG, JPG, WEBP, PDF, DOCX, TXT, MD, CSV, and JSON.`
+  };
+}
+function buildDeterministicAttachmentAnalysis(fileName, extractedText, userPrompt) {
+  const cleanText = String(extractedText || "").trim();
+  const wordCount = cleanText ? cleanText.split(/\s+/).filter(Boolean).length : 0;
+  const lineCount = cleanText ? cleanText.split(/\r?\n/).filter((l) => l.trim()).length : 0;
+  const metrics = Array.from(
+    new Set(
+      cleanText.match(/\b\d+(?:[.,/]\d+)?(?:\s*(?:mg|mcg|g|ml|mmhg|bpm|lbs|kg|%|weeks?|days?|months?|years?))?\b/gi) || []
+    )
+  ).slice(0, 12);
+  const structuredSoap = buildDeterministicStructuredNote(cleanText, ["subjective", "objective", "assessment", "plan"]);
+  const isClinicalLooking = structuredSoap.objective !== NOT_SPECIFIED_PHRASE || /\b(patient|bp|hr|diagnosis|medication|soap|clinical|lab|symptoms?)\b/i.test(`${userPrompt}
+${cleanText}`);
+  const lines = [
+    `### Attachment Analysis: ${fileName}`,
+    `- **Extracted Volume:** ${wordCount} words across ${lineCount} non-empty line(s)`,
+    userPrompt ? `- **Requested Focus:** ${userPrompt}` : "",
+    metrics.length > 0 ? `- **Key Numeric Metrics / Dosages Found:** ${metrics.join(", ")}` : "",
+    ""
+  ].filter(Boolean);
+  if (isClinicalLooking) {
+    lines.push(
+      "### Structured Summary (Grounded in Attachment)",
+      `- **Subjective:** ${structuredSoap.subjective}`,
+      `- **Objective:** ${structuredSoap.objective}`,
+      `- **Assessment:** ${structuredSoap.assessment}`,
+      `- **Plan:** ${structuredSoap.plan}`,
+      ""
+    );
+  } else {
+    const previewLines = cleanText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 10);
+    lines.push("### Key Excerpts", ...previewLines.map((l) => `- ${l}`), "");
+  }
+  return lines.join("\n");
+}
 
 // server.ts
 var __filename = fileURLToPath(import.meta.url);
@@ -3490,7 +3785,7 @@ function formatPublicAiError(err, fallbackMessage) {
     return {
       status: 503,
       code: "AI_PROVIDER_UNCONFIGURED",
-      message: "AI documentation service is temporarily unavailable. Add your personal OpenRouter API key in Settings or try again shortly."
+      message: fallbackMessage || "Documentation engine is currently offline. Please try again shortly."
     };
   }
   return {
@@ -3498,6 +3793,35 @@ function formatPublicAiError(err, fallbackMessage) {
     code: "GENERATION_FAILED",
     message: raw || fallbackMessage
   };
+}
+function buildFallbackAssistantReply(messages) {
+  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content?.trim() || "";
+  if (!lastUser) {
+    return "Please paste a clinical encounter transcript, engineering notes, or ask a formatting question so I can assist.";
+  }
+  const looksLikeTranscriptOrDraft = lastUser.length > 80 || /\b(bp|hr|mg|mcg|patient|chief complaint|rfc|memo|discharge|referral|inspection|soap)\b/i.test(lastUser);
+  if (looksLikeTranscriptOrDraft) {
+    const soap = buildDeterministicStructuredNote(lastUser, ["subjective", "objective", "assessment", "plan"]);
+    return [
+      "### Subjective",
+      soap.subjective,
+      "",
+      "### Objective",
+      soap.objective,
+      "",
+      "### Assessment",
+      soap.assessment,
+      "",
+      "### Plan",
+      soap.plan
+    ].join("\n");
+  }
+  return [
+    "Here is how I can help as your **Document Assistant**:",
+    "- **Draft structured records:** Paste raw encounter dictation or notes (clinical SOAP, discharge summary, referral letter, progress note, engineering RFC, decision memo, or inspection report).",
+    "- **Analyze files:** Switch to **Analyze Attachment** or click **+** to upload a `.pdf`, `.docx`, `.txt`, `.csv`, `.json`, or image scan.",
+    "- **Extract missing details:** Any fields absent from your source input are flagged cleanly as `Not specified in transcript` so nothing is fabricated."
+  ].join("\n");
 }
 app.post("/api/chat", async (req, res) => {
   try {
@@ -3605,21 +3929,36 @@ app.post("/api/chat", async (req, res) => {
         return;
       }
     }
-    const aiResult = await generateWithFallback({
-      messages,
-      systemInstruction,
-      tier
-    });
-    if (!res.headersSent) {
-      return res.json({
-        text: aiResult.text,
-        reply: aiResult.text,
-        modelUsed: aiResult.modelUsed,
-        providerName: aiResult.providerName,
-        providerId: aiResult.providerId,
-        groundingChunks: [],
-        complianceDisclaimer: MANDATORY_LEGAL_NOTICE2
+    try {
+      const aiResult = await generateWithFallback({
+        messages,
+        systemInstruction,
+        tier
       });
+      if (!res.headersSent) {
+        return res.json({
+          text: aiResult.text,
+          reply: aiResult.text,
+          modelUsed: aiResult.modelUsed,
+          providerName: aiResult.providerName,
+          providerId: aiResult.providerId,
+          groundingChunks: [],
+          complianceDisclaimer: MANDATORY_LEGAL_NOTICE2
+        });
+      }
+    } catch (chatProviderErr) {
+      console.warn("[Chat] Falling back to deterministic assistant response:", chatProviderErr?.message);
+      const fallbackReply = buildFallbackAssistantReply(messages);
+      if (!res.headersSent) {
+        return res.json({
+          text: fallbackReply,
+          reply: fallbackReply,
+          modelUsed: "deterministic-assistant-v1",
+          providerName: "Deterministic Rule Engine",
+          groundingChunks: [],
+          complianceDisclaimer: MANDATORY_LEGAL_NOTICE2
+        });
+      }
     }
   } catch (err) {
     console.error("Chat endpoint error:", err);
@@ -4636,28 +4975,31 @@ app.post("/api/notes/generate", async (req, res) => {
     const schemaKeys = responseSchema?.required || Object.keys(responseSchema?.properties || { subjective: 1, objective: 1, assessment: 1, plan: 1 });
     const codingRule = isClinicalType && medicalCoding ? ` For 'suggestedCoding', list only ICD-10-CM and CPT suggestions strictly grounded in documented diagnoses or mark [MISSING: Code specificity / encounter time].` : "";
     const systemWithSchema = `${systemInstruction}${codingRule} Output ONLY a valid JSON object with the following required string keys in exact order: ${JSON.stringify(schemaKeys)}. Never return free text or markdown outside the JSON.`;
-    const aiRes = await generateWithFallback({
-      prompt: rawInput.trim(),
-      systemInstruction: systemWithSchema,
-      responseFormat: "json",
-      tier: "fast",
-      temperature: 0
-    });
-    modelUsed = aiRes.modelUsed;
-    providerName = aiRes.providerName;
-    parsed = extractJsonObject(aiRes.text);
-    if (!parsed) {
-      try {
-        parsed = JSON.parse(aiRes.text);
-      } catch {
-        parsed = null;
+    try {
+      const aiRes = await generateWithFallback({
+        prompt: rawInput.trim(),
+        systemInstruction: systemWithSchema,
+        responseFormat: "json",
+        tier: "fast",
+        temperature: 0
+      });
+      modelUsed = aiRes.modelUsed;
+      providerName = aiRes.providerName;
+      parsed = extractJsonObject(aiRes.text);
+      if (!parsed) {
+        try {
+          parsed = JSON.parse(aiRes.text);
+        } catch {
+          parsed = null;
+        }
       }
+    } catch (providerErr) {
+      console.warn("[DeterministicEngine] Upstream AI unavailable, using deterministic input extractor:", providerErr?.message);
     }
     if (!parsed) {
-      return res.status(500).json({
-        error: "JSON_PARSE_ERROR",
-        message: "Formatting failed to parse into deterministic schema. Please click Retry."
-      });
+      parsed = buildDeterministicStructuredNote(rawInput.trim(), schemaKeys);
+      modelUsed = "deterministic-schema-v1";
+      providerName = "Deterministic Rule Engine";
     }
     const requiredKeys = responseSchema?.required || Object.keys(responseSchema?.properties || {});
     const normalizedParsed = normalizeStructuredSections(parsed, requiredKeys);
@@ -4719,6 +5061,148 @@ app.post("/api/notes/generate", async (req, res) => {
     return res.status(publicErr.status).json({
       error: publicErr.code,
       message: publicErr.message
+    });
+  }
+});
+app.post("/api/attachments/analyze", async (req, res) => {
+  try {
+    const {
+      prompt = "",
+      fileName = "attachment",
+      mimeType = "application/octet-stream",
+      data = ""
+    } = req.body || {};
+    if (!data || typeof data !== "string") {
+      return res.status(400).json({
+        error: "ATTACHMENT_REQUIRED",
+        message: "Please attach a file before running attachment analysis."
+      });
+    }
+    const user = await verifyServerFirebaseUser(req);
+    const isAdmin = isAuthorizedAdmin(user);
+    const callerEmail = user?.email || (typeof req.headers["x-user-email"] === "string" ? req.headers["x-user-email"] : void 0);
+    if (!isAdmin && !isGeminiFeatureEnabledForUser(currentFeatureSettings, callerEmail)) {
+      return res.status(403).json({
+        error: "FEATURE_DISABLED",
+        message: "This feature is not enabled for your account."
+      });
+    }
+    const clientIp = extractClientIp(req.headers, req.ip);
+    const isGuest = !user;
+    const userKey = user ? user.uid : `guest_ip_${clientIp}`;
+    if (!isAdmin) {
+      const acc = getUserState(userKey);
+      const limitResult = checkFreeTierNoteLimit({
+        plan: acc.plan,
+        notesUsedThisMonth: acc.notesUsedThisMonth,
+        bonusNotes: acc.bonusNotes,
+        isAdmin,
+        isGuest,
+        guestIpNotesThisMonth: isGuest ? getGuestIpUsage(clientIp) : 0
+      });
+      if (!limitResult.allowed) {
+        return res.status(403).json({
+          error: "NOTE_LIMIT_REACHED",
+          message: limitResult.message,
+          limit: limitResult.limit,
+          used: limitResult.used
+        });
+      }
+      acc.notesUsedThisMonth += 1;
+      if (isGuest) {
+        incrementGuestIpUsage(clientIp);
+      }
+    }
+    const parsed = extractAttachmentContent({ fileName, mimeType, data });
+    const cleanPrompt = String(prompt || "").trim();
+    if (parsed.kind === "unsupported") {
+      return res.status(400).json({
+        error: "UNSUPPORTED_ATTACHMENT",
+        message: parsed.note || "Could not read the attached file."
+      });
+    }
+    if (parsed.kind === "image") {
+      const visionInstruction = cleanPrompt || `Analyze this attached image (${parsed.fileName}) and extract all visible clinical or technical findings accurately without inventing data.`;
+      try {
+        const aiRes = await generateWithFallback({
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: visionInstruction },
+                { type: "image_url", image_url: { url: parsed.dataUrl } }
+              ]
+            }
+          ],
+          tier: "fast",
+          maxTokens: 2048
+        });
+        return res.json({
+          success: true,
+          fileName: parsed.fileName,
+          kind: "image",
+          analysis: aiRes.text,
+          modelUsed: aiRes.modelUsed,
+          providerName: aiRes.providerName,
+          complianceDisclaimer: MANDATORY_LEGAL_NOTICE2
+        });
+      } catch (visionErr) {
+        console.warn("[AttachmentAnalyze] Vision provider unavailable:", visionErr?.message);
+        return res.status(503).json({
+          error: "VISION_UNAVAILABLE",
+          message: `Image analysis for "${parsed.fileName}" is unavailable right now. For immediate analysis, upload a text-based PDF, DOCX, TXT, or CSV file, or paste the notes directly.`
+        });
+      }
+    }
+    const analysisPrompt = [
+      cleanPrompt || `Analyze and summarize "${parsed.fileName}" accurately.`,
+      "",
+      `Attached Document (${parsed.fileName}):`,
+      "```",
+      parsed.extractedText.slice(0, 24e3),
+      "```"
+    ].join("\n");
+    try {
+      const aiRes = await generateWithFallback({
+        systemInstruction: "You are a precise clinical and enterprise document analyst. Use ONLY facts present in the attached document. Never fabricate values, medications, or dates. Present key findings and structured sections clearly in Markdown.",
+        prompt: analysisPrompt,
+        tier: "fast",
+        temperature: 0.1,
+        maxTokens: 2048
+      });
+      return res.json({
+        success: true,
+        fileName: parsed.fileName,
+        kind: "text",
+        extractedChars: parsed.extractedText.length,
+        analysis: aiRes.text,
+        modelUsed: aiRes.modelUsed,
+        providerName: aiRes.providerName,
+        complianceDisclaimer: MANDATORY_LEGAL_NOTICE2
+      });
+    } catch (docErr) {
+      console.warn("[AttachmentAnalyze] Falling back to deterministic document extractor:", docErr?.message);
+      const deterministicAnalysis = buildDeterministicAttachmentAnalysis(
+        parsed.fileName,
+        parsed.extractedText,
+        cleanPrompt
+      );
+      return res.json({
+        success: true,
+        fileName: parsed.fileName,
+        kind: "text",
+        extractedChars: parsed.extractedText.length,
+        analysis: deterministicAnalysis,
+        modelUsed: "deterministic-attachment-v1",
+        providerName: "Deterministic Rule Engine",
+        complianceDisclaimer: MANDATORY_LEGAL_NOTICE2
+      });
+    }
+  } catch (err) {
+    console.error("[AttachmentAnalyze] Error:", err);
+    return res.status(500).json({
+      error: "ATTACHMENT_ANALYSIS_FAILED",
+      message: err?.message || "Unable to analyze attachment right now. Please try again."
     });
   }
 });

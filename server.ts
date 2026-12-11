@@ -26,6 +26,7 @@ import {
   verifyRazorpayWebhookSignature,
   normalizeSectionValue,
   normalizeStructuredSections,
+  buildDeterministicStructuredNote,
   isGeminiFeatureEnabledForUser,
   extractClientIp,
   createSessionToken,
@@ -33,6 +34,10 @@ import {
   validateSafeRemoteUrl,
   escapeCsvCell,
 } from './server/coreGuards.js';
+import {
+  extractAttachmentContent,
+  buildDeterministicAttachmentAnalysis,
+} from './server/attachmentUtils.js';
 
 export { BLOCKED_PATTERNS, precheck_prompt, generate_video };
 
@@ -394,7 +399,7 @@ function formatPublicAiError(err: any, fallbackMessage: string): { status: numbe
     return {
       status: 503,
       code: 'AI_PROVIDER_UNCONFIGURED',
-      message: 'AI documentation service is temporarily unavailable. Add your personal OpenRouter API key in Settings or try again shortly.',
+      message: fallbackMessage || 'Documentation engine is currently offline. Please try again shortly.',
     };
   }
   return {
@@ -402,6 +407,41 @@ function formatPublicAiError(err: any, fallbackMessage: string): { status: numbe
     code: 'GENERATION_FAILED',
     message: raw || fallbackMessage,
   };
+}
+
+function buildFallbackAssistantReply(messages: Array<{ role: string; content: string }>): string {
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content?.trim() || '';
+  if (!lastUser) {
+    return 'Please paste a clinical encounter transcript, engineering notes, or ask a formatting question so I can assist.';
+  }
+
+  const looksLikeTranscriptOrDraft =
+    lastUser.length > 80 ||
+    /\b(bp|hr|mg|mcg|patient|chief complaint|rfc|memo|discharge|referral|inspection|soap)\b/i.test(lastUser);
+
+  if (looksLikeTranscriptOrDraft) {
+    const soap = buildDeterministicStructuredNote(lastUser, ['subjective', 'objective', 'assessment', 'plan']);
+    return [
+      '### Subjective',
+      soap.subjective,
+      '',
+      '### Objective',
+      soap.objective,
+      '',
+      '### Assessment',
+      soap.assessment,
+      '',
+      '### Plan',
+      soap.plan,
+    ].join('\n');
+  }
+
+  return [
+    'Here is how I can help as your **Document Assistant**:',
+    '- **Draft structured records:** Paste raw encounter dictation or notes (clinical SOAP, discharge summary, referral letter, progress note, engineering RFC, decision memo, or inspection report).',
+    '- **Analyze files:** Switch to **Analyze Attachment** or click **+** to upload a `.pdf`, `.docx`, `.txt`, `.csv`, `.json`, or image scan.',
+    '- **Extract missing details:** Any fields absent from your source input are flagged cleanly as `Not specified in transcript` so nothing is fabricated.',
+  ].join('\n');
 }
 
 // Multi-turn Gemini Chatbot with Role Selection, Model Routing, and Streaming
@@ -531,23 +571,38 @@ app.post('/api/chat', async (req, res) => {
       }
     }
 
-    // Non-streaming 3-tier fallback response (CodeCraft API -> Iteracompute -> OpenRouter)
-    const aiResult = await generateWithFallback({
-      messages,
-      systemInstruction,
-      tier,
-    });
-
-    if (!res.headersSent) {
-      return res.json({
-        text: aiResult.text,
-        reply: aiResult.text,
-        modelUsed: aiResult.modelUsed,
-        providerName: aiResult.providerName,
-        providerId: aiResult.providerId,
-        groundingChunks: [],
-        complianceDisclaimer: MANDATORY_LEGAL_NOTICE,
+    // Non-streaming 3-tier fallback response (CodeCraft API -> Iteracompute -> OpenRouter -> Deterministic Assistant Fallback)
+    try {
+      const aiResult = await generateWithFallback({
+        messages,
+        systemInstruction,
+        tier,
       });
+
+      if (!res.headersSent) {
+        return res.json({
+          text: aiResult.text,
+          reply: aiResult.text,
+          modelUsed: aiResult.modelUsed,
+          providerName: aiResult.providerName,
+          providerId: aiResult.providerId,
+          groundingChunks: [],
+          complianceDisclaimer: MANDATORY_LEGAL_NOTICE,
+        });
+      }
+    } catch (chatProviderErr: any) {
+      console.warn('[Chat] Falling back to deterministic assistant response:', chatProviderErr?.message);
+      const fallbackReply = buildFallbackAssistantReply(messages);
+      if (!res.headersSent) {
+        return res.json({
+          text: fallbackReply,
+          reply: fallbackReply,
+          modelUsed: 'deterministic-assistant-v1',
+          providerName: 'Deterministic Rule Engine',
+          groundingChunks: [],
+          complianceDisclaimer: MANDATORY_LEGAL_NOTICE,
+        });
+      }
     }
   } catch (err: any) {
     console.error('Chat endpoint error:', err);
@@ -1861,30 +1916,33 @@ app.post('/api/notes/generate', async (req, res) => {
       : '';
     const systemWithSchema = `${systemInstruction}${codingRule} Output ONLY a valid JSON object with the following required string keys in exact order: ${JSON.stringify(schemaKeys)}. Never return free text or markdown outside the JSON.`;
 
-    const aiRes = await generateWithFallback({
-      prompt: rawInput.trim(),
-      systemInstruction: systemWithSchema,
-      responseFormat: 'json',
-      tier: 'fast',
-      temperature: 0,
-    });
+    try {
+      const aiRes = await generateWithFallback({
+        prompt: rawInput.trim(),
+        systemInstruction: systemWithSchema,
+        responseFormat: 'json',
+        tier: 'fast',
+        temperature: 0,
+      });
 
-    modelUsed = aiRes.modelUsed;
-    providerName = aiRes.providerName;
-    parsed = extractJsonObject(aiRes.text);
-    if (!parsed) {
-      try {
-        parsed = JSON.parse(aiRes.text);
-      } catch {
-        parsed = null;
+      modelUsed = aiRes.modelUsed;
+      providerName = aiRes.providerName;
+      parsed = extractJsonObject(aiRes.text);
+      if (!parsed) {
+        try {
+          parsed = JSON.parse(aiRes.text);
+        } catch {
+          parsed = null;
+        }
       }
+    } catch (providerErr: any) {
+      console.warn('[DeterministicEngine] Upstream AI unavailable, using deterministic input extractor:', providerErr?.message);
     }
 
     if (!parsed) {
-      return res.status(500).json({
-        error: 'JSON_PARSE_ERROR',
-        message: 'Formatting failed to parse into deterministic schema. Please click Retry.',
-      });
+      parsed = buildDeterministicStructuredNote(rawInput.trim(), schemaKeys);
+      modelUsed = 'deterministic-schema-v1';
+      providerName = 'Deterministic Rule Engine';
     }
 
     // Ensure all required keys exist, else fill with 'Not specified in transcript'
@@ -1965,6 +2023,161 @@ app.post('/api/notes/generate', async (req, res) => {
     return res.status(publicErr.status).json({
       error: publicErr.code,
       message: publicErr.message,
+    });
+  }
+});
+
+// Analyze Uploaded Attachment (Images via Vision AI, PDF/DOCX/TXT/CSV/JSON via Text Extraction + AI/Deterministic Fallback)
+app.post('/api/attachments/analyze', async (req, res) => {
+  try {
+    const {
+      prompt = '',
+      fileName = 'attachment',
+      mimeType = 'application/octet-stream',
+      data = '',
+    } = req.body || {};
+
+    if (!data || typeof data !== 'string') {
+      return res.status(400).json({
+        error: 'ATTACHMENT_REQUIRED',
+        message: 'Please attach a file before running attachment analysis.',
+      });
+    }
+
+    const user = await verifyServerFirebaseUser(req);
+    const isAdmin = isAuthorizedAdmin(user);
+    const callerEmail = user?.email || (typeof req.headers['x-user-email'] === 'string' ? req.headers['x-user-email'] : undefined);
+    if (!isAdmin && !isGeminiFeatureEnabledForUser(currentFeatureSettings, callerEmail)) {
+      return res.status(403).json({
+        error: 'FEATURE_DISABLED',
+        message: 'This feature is not enabled for your account.',
+      });
+    }
+
+    const clientIp = extractClientIp(req.headers as Record<string, string | string[] | undefined>, req.ip);
+    const isGuest = !user;
+    const userKey = user ? user.uid : `guest_ip_${clientIp}`;
+
+    if (!isAdmin) {
+      const acc = getUserState(userKey);
+      const limitResult = checkFreeTierNoteLimit({
+        plan: acc.plan,
+        notesUsedThisMonth: acc.notesUsedThisMonth,
+        bonusNotes: acc.bonusNotes,
+        isAdmin,
+        isGuest,
+        guestIpNotesThisMonth: isGuest ? getGuestIpUsage(clientIp) : 0,
+      });
+      if (!limitResult.allowed) {
+        return res.status(403).json({
+          error: 'NOTE_LIMIT_REACHED',
+          message: limitResult.message,
+          limit: limitResult.limit,
+          used: limitResult.used,
+        });
+      }
+      acc.notesUsedThisMonth += 1;
+      if (isGuest) {
+        incrementGuestIpUsage(clientIp);
+      }
+    }
+
+    const parsed = extractAttachmentContent({ fileName, mimeType, data });
+    const cleanPrompt = String(prompt || '').trim();
+
+    if (parsed.kind === 'unsupported') {
+      return res.status(400).json({
+        error: 'UNSUPPORTED_ATTACHMENT',
+        message: parsed.note || 'Could not read the attached file.',
+      });
+    }
+
+    if (parsed.kind === 'image') {
+      const visionInstruction = cleanPrompt || `Analyze this attached image (${parsed.fileName}) and extract all visible clinical or technical findings accurately without inventing data.`;
+      try {
+        const aiRes = await generateWithFallback({
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: visionInstruction },
+                { type: 'image_url', image_url: { url: parsed.dataUrl! } },
+              ],
+            },
+          ],
+          tier: 'fast',
+          maxTokens: 2048,
+        });
+        return res.json({
+          success: true,
+          fileName: parsed.fileName,
+          kind: 'image',
+          analysis: aiRes.text,
+          modelUsed: aiRes.modelUsed,
+          providerName: aiRes.providerName,
+          complianceDisclaimer: MANDATORY_LEGAL_NOTICE,
+        });
+      } catch (visionErr: any) {
+        console.warn('[AttachmentAnalyze] Vision provider unavailable:', visionErr?.message);
+        return res.status(503).json({
+          error: 'VISION_UNAVAILABLE',
+          message: `Image analysis for "${parsed.fileName}" is unavailable right now. For immediate analysis, upload a text-based PDF, DOCX, TXT, or CSV file, or paste the notes directly.`,
+        });
+      }
+    }
+
+    // Text-based attachment (PDF, DOCX, TXT, MD, CSV, JSON)
+    const analysisPrompt = [
+      cleanPrompt || `Analyze and summarize "${parsed.fileName}" accurately.`,
+      '',
+      `Attached Document (${parsed.fileName}):`,
+      '```',
+      parsed.extractedText.slice(0, 24000),
+      '```',
+    ].join('\n');
+
+    try {
+      const aiRes = await generateWithFallback({
+        systemInstruction:
+          'You are a precise clinical and enterprise document analyst. Use ONLY facts present in the attached document. Never fabricate values, medications, or dates. Present key findings and structured sections clearly in Markdown.',
+        prompt: analysisPrompt,
+        tier: 'fast',
+        temperature: 0.1,
+        maxTokens: 2048,
+      });
+      return res.json({
+        success: true,
+        fileName: parsed.fileName,
+        kind: 'text',
+        extractedChars: parsed.extractedText.length,
+        analysis: aiRes.text,
+        modelUsed: aiRes.modelUsed,
+        providerName: aiRes.providerName,
+        complianceDisclaimer: MANDATORY_LEGAL_NOTICE,
+      });
+    } catch (docErr: any) {
+      console.warn('[AttachmentAnalyze] Falling back to deterministic document extractor:', docErr?.message);
+      const deterministicAnalysis = buildDeterministicAttachmentAnalysis(
+        parsed.fileName,
+        parsed.extractedText,
+        cleanPrompt
+      );
+      return res.json({
+        success: true,
+        fileName: parsed.fileName,
+        kind: 'text',
+        extractedChars: parsed.extractedText.length,
+        analysis: deterministicAnalysis,
+        modelUsed: 'deterministic-attachment-v1',
+        providerName: 'Deterministic Rule Engine',
+        complianceDisclaimer: MANDATORY_LEGAL_NOTICE,
+      });
+    }
+  } catch (err: any) {
+    console.error('[AttachmentAnalyze] Error:', err);
+    return res.status(500).json({
+      error: 'ATTACHMENT_ANALYSIS_FAILED',
+      message: err?.message || 'Unable to analyze attachment right now. Please try again.',
     });
   }
 });
