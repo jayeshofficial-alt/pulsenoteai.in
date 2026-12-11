@@ -1779,16 +1779,9 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
                       </span>
                     </div>
                     <div className="text-[11px] text-[#9aa0a6] flex items-center gap-2 mt-0.5">
-                      <a 
-                        href="https://github.com/jayeshwagh" 
-                        target="_blank" 
-                        rel="noreferrer"
-                        className="hover:text-white transition-colors flex items-center gap-1 font-mono text-[10px] text-[#4e8cff]"
-                      >
-                        github.com/jayeshwagh <ExternalLink className="w-2.5 h-2.5" />
-                      </a>
-                      <span>•</span>
                       <span>pulsenoteai.in</span>
+                      <span>•</span>
+                      <span>contact@pulsenoteai.in</span>
                     </div>
                   </div>
                 </div>
@@ -2008,7 +2001,7 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
                     <span>Welcome Message From The CEO</span>
                   </span>
                   <button
-                    onClick={() => handleCopyText('welcome', `Dear Innovator, Physician, and Builder,\n\nWelcome to PulseNote AI (pulsenoteai.in).\n\nEvery great product starts with a point of friction. For me, that friction was watching clinicians and technical leaders spend hours formatting paperwork instead of doing high-leverage work.\n\nWe built PulseNote AI as a deterministic documentation engine that turns raw transcripts into structured, fact-checked records in seconds.\n\nWarmly,\nJayesh Wagh\nFounder & CEO, PulseNote AI\ngithub.com/jayeshwagh`)}
+                    onClick={() => handleCopyText('welcome', `Dear Innovator, Physician, and Builder,\n\nWelcome to PulseNote AI (pulsenoteai.in).\n\nEvery great product starts with a point of friction. For me, that friction was watching clinicians and technical leaders spend hours formatting paperwork instead of doing high-leverage work.\n\nWe built PulseNote AI as a deterministic documentation engine that turns raw transcripts into structured, fact-checked records in seconds.\n\nWarmly,\nJayesh Wagh\nFounder & CEO, PulseNote AI\npulsenoteai.in`)}
                     className="text-[11px] text-[#9aa0a6] hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
                   >
                     {copiedSection === 'welcome' ? <Check className="w-3 h-3 text-[#10b981]" /> : <Copy className="w-3 h-3" />}
@@ -2092,7 +2085,7 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-white uppercase tracking-wider">Executive Fast Facts & Press Sheet</span>
                   <button
-                    onClick={() => handleCopyText('facts', `Name: Jayesh Wagh\nTitle: Founder & CEO\nCompany: PulseNote AI\nDomain: pulsenoteai.in\nGitHub: https://github.com/jayeshwagh\nContact: contact@pulsenoteai.in\nCore Technology: Single-provider OpenRouter gateway with fallback model, Node.js, React SPA, Vite, Tailwind CSS\nKey Products: Clinical SOAP Notes, Discharge Summaries, Referral Letters, Engineering RFCs, Executive Memos\nData Practice: Do not enter patient-identifying information.`)}
+                    onClick={() => handleCopyText('facts', `Name: Jayesh Wagh\nTitle: Founder & CEO\nCompany: PulseNote AI\nDomain: pulsenoteai.in\nContact: contact@pulsenoteai.in\nCore Technology: Single-provider OpenRouter gateway with fallback model, Node.js, React SPA, Vite, Tailwind CSS\nKey Products: Clinical SOAP Notes, Discharge Summaries, Referral Letters, Engineering RFCs, Executive Memos\nData Practice: Do not enter patient-identifying information.`)}
                     className="text-[10px] text-[#9aa0a6] hover:text-white flex items-center gap-1 cursor-pointer"
                   >
                     {copiedSection === 'facts' ? <Check className="w-3 h-3 text-[#10b981]" /> : <Copy className="w-3 h-3" />}
@@ -2109,9 +2102,9 @@ ${currentSoapOutput.plan.map(p => `• ${p.category}: ${p.details}`).join('\n')}
                     <span className="font-semibold text-[#4e8cff]">Founder & CEO</span>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[#1e1f20] border border-[#3c4043]/30">
-                    <span className="text-[#9aa0a6] block text-[10px]">GitHub</span>
-                    <a href="https://github.com/jayeshwagh" target="_blank" rel="noreferrer" className="font-mono text-[#ff5757] hover:underline">
-                      @jayeshwagh
+                    <span className="text-[#9aa0a6] block text-[10px]">Contact Desk</span>
+                    <a href="mailto:contact@pulsenoteai.in" className="font-mono text-[#ff5757] hover:underline">
+                      contact@pulsenoteai.in
                     </a>
                   </div>
                   <div className="p-2.5 rounded-lg bg-[#1e1f20] border border-[#3c4043]/30">

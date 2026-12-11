@@ -28,8 +28,6 @@ export const CEO_PROFILE = {
   company: 'PulseNote AI',
   domain: 'pulsenoteai.in',
   siteUrl: 'https://pulsenoteai.in',
-  githubHandle: '@jayeshwagh',
-  githubUrl: 'https://github.com/jayeshwagh',
   email: 'contact@pulsenoteai.in',
   upiHandle: 'Razorpay Gateway',
   initials: 'JW',
@@ -45,7 +43,7 @@ export const CEO_PROFILE = {
   longBio: [
     'Jayesh Wagh is the Founder and Chief Executive Officer of PulseNote AI (pulsenoteai.in). Combining full-stack architecture and modern language model engineering, Jayesh founded PulseNote AI to help clinicians and technical teams cut down on repetitive charting and memo writing.',
     'Under Jayesh\'s leadership, PulseNote AI built deterministic JSON documentation schemas covering SOAP notes, discharge summaries, specialist referrals, engineering RFCs, and executive decision memos—backed by a single-provider API architecture with automatic fallback model routing.',
-    'An active open-source builder (GitHub: @jayeshwagh), Jayesh focuses on reliable structured extraction, fact-checking generated sections against raw transcripts, and fast EHR-ready exports.'
+    'Jayesh focuses on reliable structured extraction, fact-checking generated sections against raw transcripts, and fast EHR-ready exports.'
   ],
 
   welcomeMessage: {
@@ -62,7 +60,7 @@ export const CEO_PROFILE = {
   fastFacts: [
     { label: 'Executive', value: 'Jayesh Wagh', highlight: false },
     { label: 'Role', value: 'Founder & CEO', highlight: true, color: 'text-[#4e8cff]' },
-    { label: 'GitHub', value: '@jayeshwagh', link: 'https://github.com/jayeshwagh', highlight: true, color: 'text-[#ff5757]' },
+    { label: 'Company', value: 'PulseNote AI', highlight: true, color: 'text-[#ff5757]' },
     { label: 'Official Domain', value: 'pulsenoteai.in', link: 'https://pulsenoteai.in', highlight: false },
     { label: 'Core Architecture', value: 'Single-provider with fallback model', highlight: false },
     { label: 'Data Practice', value: 'Do not enter patient-identifying information.', highlight: true, color: 'text-[#10b981]' },
@@ -188,17 +186,9 @@ export const CEOSection: React.FC<{ className?: string }> = ({ className = '' })
                     <span className="text-[#9aa0a6]">{CEO_PROFILE.company}</span>
                   </div>
                   <div className="flex items-center gap-2 mt-2 text-[11px]">
-                    <a 
-                      href={CEO_PROFILE.githubUrl}
-                      target="_blank" 
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#131314] border border-[#3c4043]/50 text-[#ff5757] font-mono hover:border-[#ff5757] transition-colors"
-                    >
-                      <span>{CEO_PROFILE.githubHandle}</span>
-                      <ExternalLink className="w-2.5 h-2.5" />
-                    </a>
-                    <span className="text-[#3c4043]">•</span>
-                    <span className="text-[#9aa0a6] font-mono text-[11px]">{CEO_PROFILE.domain}</span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#131314] border border-[#3c4043]/50 text-[#ff5757] font-mono">
+                      {CEO_PROFILE.domain}
+                    </span>
                   </div>
                 </div>
               </div>
