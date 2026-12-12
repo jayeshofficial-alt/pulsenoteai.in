@@ -3193,6 +3193,9 @@ function validateSafeRemoteUrl(rawUrl, allowedProtocols = ["https:"]) {
   }
   return parsed;
 }
+function escapeHtml(input) {
+  return String(input || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
 function escapeCsvCell(value) {
   const raw = value === null || value === void 0 ? "" : String(value);
   const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
@@ -9305,9 +9308,58 @@ async function startServer() {
     if (clean.startsWith("/blog/") || clean.startsWith("/templates/")) return true;
     return false;
   };
+  app.get(/^\/(google[a-zA-Z0-9_-]+\.html)$/i, (req, res) => {
+    const requestedFile = String(req.params[0] || "").trim();
+    const candidateFiles = [
+      path3.join(distDir, requestedFile),
+      path3.join(__dirname, "public", requestedFile)
+    ];
+    for (const filePath of candidateFiles) {
+      if (fs3.existsSync(filePath)) {
+        return res.status(200).type("text/html").sendFile(filePath);
+      }
+    }
+    const configuredGoogle = (process.env.GOOGLE_VERIFICATION_FILE || process.env.GOOGLE_SITE_VERIFICATION || "").trim();
+    const expectedFilename = configuredGoogle.toLowerCase().endsWith(".html") ? configuredGoogle : configuredGoogle ? `google${configuredGoogle.replace(/^google/i, "")}.html` : "";
+    if (expectedFilename && requestedFile.toLowerCase() === expectedFilename.toLowerCase()) {
+      return res.status(200).type("text/html").send(`google-site-verification: ${requestedFile}`);
+    }
+    return res.status(404).type("text/plain").send("Google verification file not configured.");
+  });
+  const renderHtmlWithVerificationMeta = (htmlPath) => {
+    let html = fs3.readFileSync(htmlPath, "utf-8");
+    const extraHeadTags = [];
+    const googleToken = (process.env.GOOGLE_SITE_VERIFICATION || "").trim();
+    if (googleToken && !googleToken.toLowerCase().endsWith(".html") && googleToken !== "none") {
+      extraHeadTags.push(`<meta name="google-site-verification" content="${escapeHtml(googleToken)}" />`);
+    }
+    const bingToken = (process.env.BING_SITE_VERIFICATION || "").trim();
+    if (bingToken && bingToken !== "none") {
+      extraHeadTags.push(`<meta name="msvalidate.01" content="${escapeHtml(bingToken)}" />`);
+    }
+    const gaId = (process.env.GA_MEASUREMENT_ID || "").trim();
+    if (/^(G|GT|UA|AW)-[A-Z0-9-]+$/i.test(gaId)) {
+      const safeGa = escapeHtml(gaId);
+      extraHeadTags.push(
+        `<script async src="https://www.googletagmanager.com/gtag/js?id=${safeGa}"></script>`,
+        `<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${safeGa}');</script>`
+      );
+    }
+    const plausibleDomain = (process.env.PLAUSIBLE_DOMAIN || "").trim();
+    if (plausibleDomain && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(plausibleDomain)) {
+      extraHeadTags.push(
+        `<script defer data-domain="${escapeHtml(plausibleDomain)}" src="https://plausible.io/js/script.js"></script>`
+      );
+    }
+    if (extraHeadTags.length > 0 && html.includes("</head>")) {
+      html = html.replace("</head>", `    ${extraHeadTags.join("\n    ")}
+  </head>`);
+    }
+    return html;
+  };
   const mountStaticSpa = () => {
     if (fs3.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(express.static(distDir, { index: false }));
     }
     app.get("*", (req, res) => {
       if (req.path.startsWith("/api/")) {
@@ -9315,11 +9367,11 @@ async function startServer() {
       }
       const statusCode = isKnownSpaRoute(req.path) ? 200 : 404;
       if (fs3.existsSync(distIndexPath)) {
-        return res.status(statusCode).sendFile(distIndexPath);
+        return res.status(statusCode).type("text/html").send(renderHtmlWithVerificationMeta(distIndexPath));
       }
       const rootIndex = path3.join(__dirname, "index.html");
       if (fs3.existsSync(rootIndex)) {
-        return res.status(statusCode).sendFile(rootIndex);
+        return res.status(statusCode).type("text/html").send(renderHtmlWithVerificationMeta(rootIndex));
       }
       return res.status(503).send("PulseNote AI frontend build (dist/index.html) not found. Please run npm run build.");
     });
