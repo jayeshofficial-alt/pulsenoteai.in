@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   FileText,
   Stethoscope,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 
 interface TemplateGalleryViewProps {
+  initialSlug?: string | null;
   onSelectTemplate: (templateType: string, sampleInput: string) => void;
   onBack: () => void;
 }
@@ -188,14 +189,50 @@ export const TEMPLATE_GALLERY_DATA: GalleryTemplate[] = [
 ];
 
 export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
+  initialSlug,
   onSelectTemplate,
   onBack,
 }) => {
-  const [selectedSlug, setSelectedSlug] = useState<string>('soap-note');
+  const [selectedSlug, setSelectedSlug] = useState<string>(() => {
+    if (initialSlug && TEMPLATE_GALLERY_DATA.some((t) => t.slug === initialSlug)) {
+      return initialSlug;
+    }
+    return 'soap-note';
+  });
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    if (initialSlug && TEMPLATE_GALLERY_DATA.some((t) => t.slug === initialSlug)) {
+      setSelectedSlug(initialSlug);
+    }
+  }, [initialSlug]);
 
   const currentTemplate =
     TEMPLATE_GALLERY_DATA.find((t) => t.slug === selectedSlug) || TEMPLATE_GALLERY_DATA[0];
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !currentTemplate) return;
+    const prevTitle = document.title;
+    document.title = `${currentTemplate.title} — Free AI Generator | PulseNote AI`;
+    const canonical = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+    if (canonical) {
+      canonical.href = `https://pulsenoteai.in/templates/${currentTemplate.slug}`;
+    }
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [currentTemplate]);
+
+  const handleSelectSlug = (slug: string) => {
+    setSelectedSlug(slug);
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.replaceState({}, '', `/templates/${slug}`);
+      } catch {
+        // ignore history errors in sandboxed iframes
+      }
+    }
+  };
 
   const filteredTemplates = TEMPLATE_GALLERY_DATA.filter((t) =>
     t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -252,7 +289,7 @@ export const TemplateGalleryView: React.FC<TemplateGalleryViewProps> = ({
                 return (
                   <button
                     key={tpl.slug}
-                    onClick={() => setSelectedSlug(tpl.slug)}
+                    onClick={() => handleSelectSlug(tpl.slug)}
                     className={`w-full p-3.5 rounded-xl border text-left transition-all cursor-pointer space-y-1 ${
                       isSelected
                         ? 'bg-[#2d2e30] border-[#4e8cff] shadow-md'

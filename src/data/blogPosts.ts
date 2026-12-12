@@ -174,6 +174,153 @@ export const BLOG_POSTS: BlogPost[] = [
       },
     ],
   },
+  {
+    slug: 'ai-medical-scribe-alternative-soap-notes',
+    title: 'Free AI Medical Scribe Alternative for SOAP Notes',
+    excerpt:
+      'Compare deterministic clinical SOAP note generators against $100–300/month ambient medical scribes, and see how small clinics can start charting faster for free.',
+    metaDescription:
+      'Looking for an affordable AI medical scribe alternative? Generate structured SOAP notes, referrals, and discharge summaries free with fact-checking against input.',
+    category: 'Clinical Templates',
+    publishedAt: '2026-11-05',
+    readTime: '6 min read',
+    author: 'PulseNote AI Editorial',
+    keywords: [
+      'free AI medical scribe alternative',
+      'SOAP note generator India',
+      'clinical SOAP note AI',
+      'affordable medical charting software',
+    ],
+    sections: [
+      {
+        heading: 'Why Solo Clinicians and Outpatient Clinics Skip $300/Month Scribes',
+        paragraphs: [
+          'Enterprise ambient AI scribes typically charge $100 to $300 per clinician per month and lock practices into annual seat contracts. For independent physicians, specialty clinics, and outpatient practices in India and worldwide, that pricing does not match daily clinic economics.',
+          'Most clinicians do not need complex EHR integrations just to turn 45 seconds of encounter notes into a clean SOAP note. They need predictable section order, zero hallucinated physical exams, and instant PDF or Word export.',
+        ],
+      },
+      {
+        heading: 'Deterministic Schemas vs. Freeform Chatbot Outputs',
+        paragraphs: [
+          'General-purpose AI chat tools rewrite headings differently on every prompt and frequently invent "denies fever, chills, or shortness of breath" even when the clinician never asked. PulseNote AI solves both problems:',
+        ],
+        bullets: [
+          'Fixed 4-section SOAP order (Subjective, Objective, Assessment, Plan) on every encounter.',
+          'Automatic verification flagging any dosage, vital sign, or lab value not found in your raw input.',
+          'Explicit "Not specified in transcript" markers wherever encounter details were omitted.',
+          'Start with 5 free notes every month—plus 5 extra free notes each when you refer a colleague.',
+        ],
+      },
+      {
+        heading: 'Built for Primary Care, Endocrinology, Cardiology, and Urgent Care',
+        paragraphs: [
+          'Use specialty-ready templates out of the box or upgrade to Pro for unlimited notes, clean unwatermarked exports, custom clinic templates, and ICD-10-CM code suggestions right after SOAP generation.',
+        ],
+        callout: {
+          label: 'Transparent Pricing Anchor',
+          text: 'Competitors charge $100–300/clinician/month. PulseNote AI starts free so clinicians can validate clinical accuracy on real workflows before upgrading.',
+        },
+      },
+    ],
+  },
+  {
+    slug: 'icd-10-coding-guide-primary-care-soap-notes',
+    title: 'ICD-10-CM Coding Guide for Primary Care SOAP Notes',
+    excerpt:
+      'How to pair clean SOAP Assessment sections with accurate ICD-10-CM specificity—covering diabetes complications, hypertension, and acute respiratory visits.',
+    metaDescription:
+      'Improve ICD-10-CM coding accuracy in primary care SOAP notes. Learn documentation specificity tips for diabetes, hypertension, and acute visits to cut claim denials.',
+    category: 'Documentation Guide',
+    publishedAt: '2026-11-14',
+    readTime: '7 min read',
+    author: 'PulseNote AI Editorial',
+    keywords: [
+      'ICD-10 coding guide primary care',
+      'SOAP note ICD-10-CM suggestions',
+      'clinical coding specificity',
+      'medical billing documentation tips',
+    ],
+    sections: [
+      {
+        heading: 'Why Coding Denials Start Inside the SOAP Assessment',
+        paragraphs: [
+          'Unspecified ICD-10-CM codes are one of the fastest triggers for payer downcoding and claim rejections. Most coding gaps happen not because the clinician lacked the diagnosis, but because acuity, laterality, or linked complications were left out of the Assessment line.',
+        ],
+      },
+      {
+        heading: 'High-Frequency Primary Care Coding Specificity Checklist',
+        paragraphs: [
+          'Before finalizing your outpatient note, verify that your transcript captures the exact clinical modifiers coders look for:',
+        ],
+        bullets: [
+          'Type 2 Diabetes Mellitus (E11.x): Specify associated manifestations such as peripheral neuropathy (E11.42) or hyperglycemia (E11.65), and document insulin or oral therapy.',
+          'Essential Hypertension (I10 vs I11–I13): Note whether hypertensive heart disease or chronic kidney disease is present.',
+          'Acute Upper & Lower Respiratory Infections (J06.9, J20.9): Document duration, acuity (acute vs chronic), and tobacco exposure when relevant.',
+          'Musculoskeletal Pain: Always include anatomical site and laterality (left, right, or bilateral).',
+        ],
+      },
+      {
+        heading: 'Speeding Up Code Review with Suggested ICD-10-CM Codes',
+        paragraphs: [
+          'On PulseNote AI Pro and Clinic plans, you can click "Suggest ICD-10 codes" immediately after generating a SOAP note to review grounded code candidates with clinical rationale before signing the chart.',
+        ],
+        callout: {
+          label: 'Clinician Final Sign-Off',
+          text: 'Automated ICD-10-CM suggestions are decision-support aids. Always confirm final code selection against current payer guidelines and the complete medical record.',
+        },
+      },
+    ],
+  },
+  {
+    slug: 'engineering-rfc-template-and-examples',
+    title: 'Engineering RFC Template & Real Examples for Tech Teams',
+    excerpt:
+      'Turn messy architecture discussions and Slack threads into crisp, deterministic Engineering RFCs with Motivation, Proposal, Alternatives, Risks, and Rollout sections.',
+    metaDescription:
+      'Use a structured Engineering RFC template to align product and infrastructure teams. Includes required sections, risk review checklists, and a real SSO migration example.',
+    category: 'Best Practices',
+    publishedAt: '2026-11-22',
+    readTime: '6 min read',
+    author: 'PulseNote AI Editorial',
+    keywords: [
+      'engineering RFC template',
+      'technical design doc template',
+      'architecture decision record RFC',
+      'executive memo generator',
+    ],
+    sections: [
+      {
+        heading: 'Why Engineering Teams Standardize on Fixed RFC Schemas',
+        paragraphs: [
+          'Unstructured design docs hide risks in paragraph seven and skip rollback plans altogether. A fixed Engineering RFC schema forces every proposal through the same clarity filter so reviewers can approve or challenge decisions in ten minutes.',
+        ],
+      },
+      {
+        heading: 'The 8 Sections Every Production RFC Should Cover',
+        paragraphs: [
+          'PulseNote AI structures raw engineering notes and architecture call transcripts into eight consistent sections:',
+        ],
+        bullets: [
+          'Title & Summary: One-paragraph executive overview of the proposed change.',
+          'Motivation: Quantified user or operational pain (for example, cutting password-reset tickets by 70%).',
+          'Proposal: Concrete system design, API changes, and data migration steps.',
+          'Alternatives Considered: Options evaluated and why they were rejected.',
+          'Risks & Mitigations: Failure modes, legacy compatibility gaps, and security considerations.',
+          'Rollout Plan & Open Questions: Staged release phases plus explicit unresolved decisions marked "Not specified in transcript" if still open.',
+        ],
+      },
+      {
+        heading: 'From Raw Architecture Notes to Board-Ready Docs in Seconds',
+        paragraphs: [
+          'Paste your sprint planning notes or technical brainstorm into PulseNote AI, pick the Engineering RFC or Executive Memo template, and export directly to Word or PDF for stakeholder sign-off.',
+        ],
+        callout: {
+          label: 'Zero-Fluff Technical Writing',
+          text: 'Every metric, latency target, and timeline is checked against your input notes so technical proposals stay factual and auditable.',
+        },
+      },
+    ],
+  },
 ];
 
 export function getBlogPostBySlug(slug: string): BlogPost | undefined {

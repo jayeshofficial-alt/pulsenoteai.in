@@ -155,10 +155,18 @@ export function App() {
     }
   });
 
-  // Blog route slug
+  // Blog & Template route slugs
   const [blogSlug, setBlogSlug] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     return parseBlogRouteFromPath(window.location.pathname).slug;
+  });
+  const [templateSlug, setTemplateSlug] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const p = window.location.pathname;
+    if (p.startsWith('/templates/')) {
+      return p.slice('/templates/'.length).replace(/\/+$/, '').trim() || null;
+    }
+    return null;
   });
 
   // Layout & Chat State
@@ -179,6 +187,7 @@ export function App() {
     try {
       if (typeof window !== 'undefined') {
         if (parseBlogRouteFromPath(window.location.pathname).isBlog) return 'blog';
+        if (window.location.pathname.startsWith('/templates')) return 'gallery';
         const params = new URLSearchParams(window.location.search);
         if (params.get('view') === 'chat') return 'chat';
         if (window.location.hash.includes('chat') || window.location.hash.includes('app')) return 'chat';
@@ -586,6 +595,10 @@ export function App() {
     } else if (path === '/documents' || path === '/my-documents') {
       setActiveView('documents');
     } else if (path.startsWith('/templates')) {
+      const slug = path.startsWith('/templates/')
+        ? path.slice('/templates/'.length).replace(/\/+$/, '').trim() || null
+        : null;
+      setTemplateSlug(slug);
       setActiveView('gallery');
     } else if (path === '/revenue') {
       setActiveView('revenue');
@@ -1475,6 +1488,7 @@ export function App() {
           />
         ) : activeView === 'gallery' ? (
           <TemplateGalleryView
+            initialSlug={templateSlug}
             onSelectTemplate={(_templateType, rawInput) => {
               if (isGeminiEnabled) {
                 setInput(rawInput);

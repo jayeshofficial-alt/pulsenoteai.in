@@ -33,12 +33,20 @@ import {
   verifySessionToken,
   validateSafeRemoteUrl,
   escapeCsvCell,
-  escapeHtml,
 } from './server/coreGuards.js';
 import {
   extractAttachmentContent,
   buildDeterministicAttachmentAnalysis,
 } from './server/attachmentUtils.js';
+import {
+  SITE_ORIGIN,
+  injectSeoIntoHtml,
+  parseGoogleSiteVerification,
+  buildRobotsTxt,
+  buildSitemapXml,
+  buildRssXml,
+  buildLlmsTxt,
+} from './server/seo.js';
 
 export { BLOCKED_PATTERNS, precheck_prompt, generate_video };
 
@@ -112,6 +120,26 @@ app.use((req, res, next) => {
   );
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'geolocation=()');
+
+  // Consolidate www.pulsenoteai.in -> https://pulsenoteai.in with a 301 redirect so Hostinger
+  // never splits search equity across duplicate hostnames.
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (rawHost === 'www.pulsenoteai.in' || rawHost.startsWith('www.pulsenoteai.in:')) {
+    return res.redirect(301, `${SITE_ORIGIN}${req.originalUrl || '/'}`);
+  }
+
+  // Prevent search engines from ever indexing legacy developer test pages in public/
+  if (
+    req.path === '/test-gemini.html' ||
+    req.path === '/openrouter.html' ||
+    req.path === '/generate-video.html'
+  ) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  }
+
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
   }
@@ -6961,161 +6989,95 @@ async function startServer() {
     });
   });
 
-  // SEO: robots.txt and sitemap.xml. Without these, the SPA catch-all served
-  // index.html for both paths, so crawlers got no crawl rules and no sitemap.
+  const getSeoEnvConfig = () => ({
+    googleSiteVerification: process.env.GOOGLE_SITE_VERIFICATION,
+    bingSiteVerification: process.env.BING_SITE_VERIFICATION,
+    gaMeasurementId: process.env.GA_MEASUREMENT_ID,
+    plausibleDomain: process.env.PLAUSIBLE_DOMAIN,
+  });
+
+  // SEO discovery endpoints: robots.txt, sitemap.xml, rss.xml, and llms.txt
   app.get('/robots.txt', (_req, res) => {
-    res.type('text/plain').send(
-      [
-        'User-agent: *',
-        'Allow: /',
-        'Disallow: /api/',
-        'Disallow: /admin',
-        '',
-        'Sitemap: https://pulsenoteai.in/sitemap.xml',
-        '',
-      ].join('\n')
-    );
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.type('text/plain').send(buildRobotsTxt());
   });
 
   app.get('/sitemap.xml', (_req, res) => {
-    const lastmod = new Date().toISOString().split('T')[0];
-    const urls = [
-      '/',
-      '/blog',
-      '/blog/soap-note-templates-primary-care',
-      '/blog/how-to-write-discharge-summary',
-      '/blog/clinical-documentation-best-practices',
-      '/templates',
-      '/partners',
-      '/pricing',
-      '/privacy',
-      '/terms',
-      '/refund',
-    ];
-    const body =
-      `<?xml version="1.0" encoding="UTF-8"?>\n` +
-      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-      urls
-        .map(
-          (u) =>
-            `  <url>\n    <loc>https://pulsenoteai.in${u}</loc>\n    <lastmod>${lastmod}</lastmod>\n    <changefreq>weekly</changefreq>\n  </url>`
-        )
-        .join('\n') +
-      `\n</urlset>\n`;
-    res.type('application/xml').send(body);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.type('application/xml').send(buildSitemapXml());
   });
 
-  const KNOWN_SPA_PATHS = new Set([
-    '/',
-    '/app',
-    '/chat',
-    '/login',
-    '/blog',
-    '/admin',
-    '/team',
-    '/partners',
-    '/documents',
-    '/my-documents',
-    '/templates',
-    '/pricing',
-    '/privacy',
-    '/terms',
-    '/refund',
-    '/testimonials',
-    '/revenue',
-  ]);
+  app.get('/rss.xml', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.type('application/rss+xml; charset=utf-8').send(buildRssXml());
+  });
 
-  const isKnownSpaRoute = (reqPath: string): boolean => {
-    const clean = reqPath.length > 1 ? reqPath.replace(/\/+$/, '') : reqPath;
-    if (KNOWN_SPA_PATHS.has(clean)) return true;
-    if (clean.startsWith('/blog/') || clean.startsWith('/templates/')) return true;
-    return false;
-  };
+  app.get('/llms.txt', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.type('text/plain; charset=utf-8').send(buildLlmsTxt());
+  });
 
-  // Google Search Console HTML file verification handler (supports file in public/dist OR GOOGLE_SITE_VERIFICATION env)
-  app.get(/^\/(google[a-zA-Z0-9_-]+\.html)$/i, (req, res) => {
-    const requestedFile = String(req.params[0] || '').trim();
+  // Google Search Console HTML file verification (serves uploaded public/google*.html OR env GOOGLE_SITE_VERIFICATION)
+  app.get(/^\/(google[a-zA-Z0-9_-]{8,64}\.html)$/, (req, res, next) => {
+    const requestedFile = path.basename(req.path);
     const candidateFiles = [
       path.join(distDir, requestedFile),
       path.join(__dirname, 'public', requestedFile),
     ];
     for (const filePath of candidateFiles) {
       if (fs.existsSync(filePath)) {
-        return res.status(200).type('text/html').sendFile(filePath);
+        const content = fs.readFileSync(filePath, 'utf8').trim();
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        return res.status(200).type('text/html; charset=utf-8').send(content);
       }
     }
 
-    const configuredGoogle = (
-      process.env.GOOGLE_VERIFICATION_FILE ||
-      process.env.GOOGLE_SITE_VERIFICATION ||
-      ''
-    ).trim();
-    const expectedFilename = configuredGoogle.toLowerCase().endsWith('.html')
-      ? configuredGoogle
-      : configuredGoogle
-      ? `google${configuredGoogle.replace(/^google/i, '')}.html`
-      : '';
-
-    if (expectedFilename && requestedFile.toLowerCase() === expectedFilename.toLowerCase()) {
-      return res.status(200).type('text/html').send(`google-site-verification: ${requestedFile}`);
+    const parsed = parseGoogleSiteVerification(process.env.GOOGLE_SITE_VERIFICATION);
+    if (parsed?.mode === 'file' && parsed.fileName === requestedFile) {
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.status(200).type('text/html; charset=utf-8').send(parsed.body);
     }
-
-    return res.status(404).type('text/plain').send('Google verification file not configured.');
+    return next();
   });
-
-  const renderHtmlWithVerificationMeta = (htmlPath: string): string => {
-    let html = fs.readFileSync(htmlPath, 'utf-8');
-    const extraHeadTags: string[] = [];
-
-    const googleToken = (process.env.GOOGLE_SITE_VERIFICATION || '').trim();
-    if (googleToken && !googleToken.toLowerCase().endsWith('.html') && googleToken !== 'none') {
-      extraHeadTags.push(`<meta name="google-site-verification" content="${escapeHtml(googleToken)}" />`);
-    }
-
-    const bingToken = (process.env.BING_SITE_VERIFICATION || '').trim();
-    if (bingToken && bingToken !== 'none') {
-      extraHeadTags.push(`<meta name="msvalidate.01" content="${escapeHtml(bingToken)}" />`);
-    }
-
-    const gaId = (process.env.GA_MEASUREMENT_ID || '').trim();
-    if (/^(G|GT|UA|AW)-[A-Z0-9-]+$/i.test(gaId)) {
-      const safeGa = escapeHtml(gaId);
-      extraHeadTags.push(
-        `<script async src="https://www.googletagmanager.com/gtag/js?id=${safeGa}"></script>`,
-        `<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${safeGa}');</script>`
-      );
-    }
-
-    const plausibleDomain = (process.env.PLAUSIBLE_DOMAIN || '').trim();
-    if (plausibleDomain && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(plausibleDomain)) {
-      extraHeadTags.push(
-        `<script defer data-domain="${escapeHtml(plausibleDomain)}" src="https://plausible.io/js/script.js"></script>`
-      );
-    }
-
-    if (extraHeadTags.length > 0 && html.includes('</head>')) {
-      html = html.replace('</head>', `    ${extraHeadTags.join('\n    ')}\n  </head>`);
-    }
-    return html;
-  };
 
   const mountStaticSpa = () => {
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir, { index: false }));
+      // Cache hashed static assets aggressively for stronger Core Web Vitals; keep HTML fresh
+      app.use(
+        express.static(distDir, {
+          index: false,
+          setHeaders: (res, filePath) => {
+            if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (/\.(svg|jpg|jpeg|png|webp|ico)$/i.test(filePath)) {
+              res.setHeader('Cache-Control', 'public, max-age=604800');
+            }
+          },
+        })
+      );
     }
+
+    const templatePath = fs.existsSync(distIndexPath)
+      ? distIndexPath
+      : path.join(__dirname, 'index.html');
+    const cachedBaseHtml = fs.existsSync(templatePath) ? fs.readFileSync(templatePath, 'utf8') : '';
+
     app.get('*', (req, res) => {
       if (req.path.startsWith('/api/')) {
         return res.status(404).json({ error: 'API route not found' });
       }
-      const statusCode = isKnownSpaRoute(req.path) ? 200 : 404;
-      if (fs.existsSync(distIndexPath)) {
-        return res.status(statusCode).type('text/html').send(renderHtmlWithVerificationMeta(distIndexPath));
+      if (!cachedBaseHtml) {
+        return res
+          .status(503)
+          .send('PulseNote AI frontend build (dist/index.html) not found. Please run npm run build.');
       }
-      const rootIndex = path.join(__dirname, 'index.html');
-      if (fs.existsSync(rootIndex)) {
-        return res.status(statusCode).type('text/html').send(renderHtmlWithVerificationMeta(rootIndex));
+
+      const { html, meta } = injectSeoIntoHtml(cachedBaseHtml, req.path, getSeoEnvConfig());
+      if (meta.noindex) {
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
       }
-      return res.status(503).send('PulseNote AI frontend build (dist/index.html) not found. Please run npm run build.');
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.status(meta.statusCode).type('text/html; charset=utf-8').send(html);
     });
   };
 
@@ -7124,9 +7086,28 @@ async function startServer() {
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
         server: { middlewareMode: true },
-        appType: 'spa',
+        appType: 'custom',
       });
       app.use(vite.middlewares);
+
+      // Serve SEO-injected HTML in development too so local/preview crawls match production Hostinger output
+      app.get('*', async (req, res, next) => {
+        if (req.path.startsWith('/api/')) {
+          return res.status(404).json({ error: 'API route not found' });
+        }
+        try {
+          const rootIndexPath = path.join(__dirname, 'index.html');
+          const rawTemplate = fs.readFileSync(rootIndexPath, 'utf8');
+          const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+          const { html, meta } = injectSeoIntoHtml(transformed, req.path, getSeoEnvConfig());
+          if (meta.noindex) {
+            res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+          }
+          return res.status(meta.statusCode).type('text/html; charset=utf-8').send(html);
+        } catch (err) {
+          return next(err);
+        }
+      });
     } catch (viteErr) {
       console.warn('[SERVER] Vite middleware unavailable, falling back to static dist build:', viteErr);
       mountStaticSpa();

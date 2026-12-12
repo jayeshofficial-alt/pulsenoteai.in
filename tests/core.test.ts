@@ -22,6 +22,14 @@ import {
   extractAttachmentContent,
   buildDeterministicAttachmentAnalysis,
 } from '../server/attachmentUtils.js';
+import {
+  injectSeoIntoHtml,
+  parseGoogleSiteVerification,
+  buildSitemapXml,
+  buildRobotsTxt,
+  buildRssXml,
+  buildLlmsTxt,
+} from '../server/seo.js';
 
 test('Free-tier note limit allows 5 notes and blocks 6th with HTTP 403 NOTE_LIMIT_REACHED', () => {
   for (let used = 0; used < FREE_MONTHLY_NOTE_LIMIT; used++) {
@@ -218,4 +226,100 @@ test('extractAttachmentContent extracts text/plain and builds deterministic atta
   assert.match(summary, /Attachment Analysis: lab-summary\.txt/);
   assert.match(summary, /138\/84/);
   assert.match(summary, /Metformin 500mg/);
+});
+
+test('Server-side SEO injection sets unique canonical, title, OG image, JSON-LD, and crawler HTML per route', () => {
+  const sampleHtml = `<!doctype html><html><head>
+    <title>Default</title>
+    <link rel="canonical" href="https://pulsenoteai.in/" />
+    <meta name="robots" content="index, follow" />
+    <meta name="description" content="Default desc" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Default" />
+    <meta property="og:description" content="Default desc" />
+    <meta property="og:url" content="https://pulsenoteai.in/" />
+    <meta property="og:image" content="https://pulsenoteai.in/og-image.jpg" />
+    <meta name="twitter:title" content="Default" />
+    <meta name="twitter:description" content="Default desc" />
+    <meta name="twitter:image" content="https://pulsenoteai.in/og-image.jpg" />
+    <script type="application/ld+json">{}</script>
+  </head><body><div id="root"></div></body></html>`;
+
+  const blogOut = injectSeoIntoHtml(sampleHtml, '/blog/soap-note-templates-primary-care', {
+    googleSiteVerification: 'abc123verifytoken',
+    gaMeasurementId: 'G-TEST123456',
+  });
+  assert.equal(blogOut.meta.statusCode, 200);
+  assert.equal(blogOut.meta.noindex, false);
+  assert.match(blogOut.html, /<link rel="canonical" href="https:\/\/pulsenoteai\.in\/blog\/soap-note-templates-primary-care" \/>/);
+  assert.match(blogOut.html, /<title>SOAP Note Templates for Primary Care \| PulseNote AI<\/title>/);
+  assert.match(blogOut.html, /<meta property="og:type" content="article" \/>/);
+  assert.match(blogOut.html, /google-site-verification" content="abc123verifytoken"/);
+  assert.match(blogOut.html, /googletagmanager\.com\/gtag\/js\?id=G-TEST123456/);
+  assert.match(blogOut.html, /<h1>SOAP Note Templates for Primary Care<\/h1>/);
+
+  const tplOut = injectSeoIntoHtml(sampleHtml, '/templates/soap-note');
+  assert.equal(tplOut.meta.statusCode, 200);
+  assert.match(tplOut.html, /<link rel="canonical" href="https:\/\/pulsenoteai\.in\/templates\/soap-note" \/>/);
+  assert.match(tplOut.html, /<h1>Clinical SOAP Note Template<\/h1>/);
+
+  const adminOut = injectSeoIntoHtml(sampleHtml, '/admin');
+  assert.equal(adminOut.meta.statusCode, 200);
+  assert.equal(adminOut.meta.noindex, true);
+  assert.match(adminOut.html, /<meta name="robots" content="noindex, nofollow" \/>/);
+
+  const missingOut = injectSeoIntoHtml(sampleHtml, '/does-not-exist-xyz');
+  assert.equal(missingOut.meta.statusCode, 404);
+  assert.equal(missingOut.meta.noindex, true);
+});
+
+test('Sitemap, robots.txt, RSS feed, and llms.txt expose all public routes and hide private/test routes', () => {
+  const sitemap = buildSitemapXml('2026-12-12');
+  assert.match(sitemap, /https:\/\/pulsenoteai\.in\/blog\/ai-medical-scribe-alternative-soap-notes/);
+  assert.match(sitemap, /https:\/\/pulsenoteai\.in\/templates\/soap-note/);
+  assert.doesNotMatch(sitemap, /\/admin/);
+
+  const robots = buildRobotsTxt();
+  assert.match(robots, /Disallow: \/api\//);
+  assert.match(robots, /Disallow: \/test-gemini\.html/);
+  assert.match(robots, /Sitemap: https:\/\/pulsenoteai\.in\/sitemap\.xml/);
+
+  const rss = buildRssXml();
+  assert.match(rss, /<rss version="2\.0"/);
+  assert.match(rss, /ICD-10-CM Coding Guide for Primary Care SOAP Notes/);
+
+  const llms = buildLlmsTxt();
+  assert.match(llms, /# PulseNote AI/);
+  assert.match(llms, /https:\/\/pulsenoteai\.in\/templates\/rfc/);
+});
+
+test('parseGoogleSiteVerification supports HTML file method, meta tag token, full meta snippet, and rejects unsafe values', () => {
+  const fileMode = parseGoogleSiteVerification('google1234abcd5678ef90.html');
+  assert.deepEqual(fileMode, {
+    mode: 'file',
+    fileName: 'google1234abcd5678ef90.html',
+    body: 'google-site-verification: google1234abcd5678ef90.html',
+  });
+
+  const fileWithPrefix = parseGoogleSiteVerification('google-site-verification: google1234abcd5678ef90.html');
+  assert.equal(fileWithPrefix?.mode, 'file');
+
+  const bareHtmlId = parseGoogleSiteVerification('googlec482b90460bf7f94');
+  assert.deepEqual(bareHtmlId, {
+    mode: 'file',
+    fileName: 'googlec482b90460bf7f94.html',
+    body: 'google-site-verification: googlec482b90460bf7f94.html',
+  });
+
+  const metaToken = parseGoogleSiteVerification('AbCdEf1234567890_xyz');
+  assert.deepEqual(metaToken, { mode: 'meta', token: 'AbCdEf1234567890_xyz' });
+
+  const metaSnippet = parseGoogleSiteVerification(
+    '<meta name="google-site-verification" content="TokenFromSnippet_98765" />'
+  );
+  assert.deepEqual(metaSnippet, { mode: 'meta', token: 'TokenFromSnippet_98765' });
+
+  assert.equal(parseGoogleSiteVerification('../etc/passwd'), null);
+  assert.equal(parseGoogleSiteVerification('<script>alert(1)</script>'), null);
+  assert.equal(parseGoogleSiteVerification(''), null);
 });
